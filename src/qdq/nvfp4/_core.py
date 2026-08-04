@@ -15,6 +15,11 @@ Public entry points are split by operand:
 
 from __future__ import annotations
 
+import math
+from collections.abc import Sequence
+from functools import lru_cache
+from typing import Any
+
 import torch
 
 
@@ -27,6 +32,19 @@ NVFP4_BLOCK_SIZE = 16
 
 _FP4_MAX_RECIPROCAL = 1.0 / FP4_E2M1_MAX
 _GLOBAL_SCALE_NUMERATOR = FP8_E4M3_MAX * FP4_E2M1_MAX
+_TRITON_FIXED_MIN_NUMEL = 1 << 16
+_TRITON_DYNAMIC_MIN_NUMEL = 1 << 23
+
+try:
+    from ._triton import (
+        compiled_triton_dynamic_qdq,
+        compiled_triton_fixed_scale_qdq,
+        compiled_triton_per_expert_dynamic_qdq,
+    )
+except (ImportError, AttributeError):
+    compiled_triton_dynamic_qdq = None
+    compiled_triton_fixed_scale_qdq = None
+    compiled_triton_per_expert_dynamic_qdq = None
 
 
 __all__ = [
@@ -175,6 +193,76 @@ def _nvfp4_qdq_core(
 _compiled_nvfp4_qdq_core = torch.compile(_nvfp4_qdq_core)
 
 
+def _nvfp4_dynamic_qdq_core(
+    x: torch.Tensor,
+    group_size: int,
+) -> torch.Tensor:
+    """Measure tensor-wide amax and run QDQ in one compilable graph."""
+    amax = x.abs().amax().float()
+    input_global_scale = _GLOBAL_SCALE_NUMERATOR / amax.clamp_min(
+        torch.finfo(torch.float32).tiny
+    )
+    input_global_scale = torch.where(
+        amax > 0,
+        input_global_scale,
+        torch.ones_like(input_global_scale),
+    )
+    return _nvfp4_qdq_core(x, input_global_scale, group_size)
+
+
+_compiled_nvfp4_dynamic_qdq_core = torch.compile(
+    _nvfp4_dynamic_qdq_core
+)
+
+
+def _nvfp4_per_expert_dynamic_qdq_core(
+    x: torch.Tensor,
+    tokens_per_expert: torch.Tensor,
+    group_size: int,
+) -> torch.Tensor:
+    """Vectorized reference for independently scaled expert token segments."""
+    expert_ends = torch.cumsum(tokens_per_expert, dim=0)
+    token_ids = torch.arange(
+        x.shape[0],
+        device=x.device,
+        dtype=expert_ends.dtype,
+    )
+    token_to_expert = torch.searchsorted(
+        expert_ends,
+        token_ids,
+        right=True,
+    )
+
+    token_amax = x.abs().amax(dim=-1).float()
+    expert_amax = torch.zeros(
+        tokens_per_expert.numel(),
+        dtype=torch.float32,
+        device=x.device,
+    )
+    expert_amax.scatter_reduce_(
+        0,
+        token_to_expert,
+        token_amax,
+        reduce="amax",
+        include_self=True,
+    )
+    expert_scale = _GLOBAL_SCALE_NUMERATOR / expert_amax.clamp_min(
+        torch.finfo(torch.float32).tiny
+    )
+    expert_scale = torch.where(
+        expert_amax > 0,
+        expert_scale,
+        torch.ones_like(expert_scale),
+    )
+    row_scale = expert_scale[token_to_expert].unsqueeze(-1)
+    return _nvfp4_qdq_core(x, row_scale, group_size)
+
+
+_compiled_nvfp4_per_expert_dynamic_qdq_core = torch.compile(
+    _nvfp4_per_expert_dynamic_qdq_core
+)
+
+
 def _run_nvfp4_qdq_core(
     x: torch.Tensor,
     input_global_scale: torch.Tensor,
@@ -183,6 +271,94 @@ def _run_nvfp4_qdq_core(
     """Use the optimized current QDQ path on CUDA and eager on CPU."""
     core = _compiled_nvfp4_qdq_core if x.is_cuda else _nvfp4_qdq_core
     return core(x, input_global_scale, group_size)
+
+
+def _run_nvfp4_dynamic_qdq_core(
+    x: torch.Tensor,
+    group_size: int,
+) -> torch.Tensor:
+    """Run dynamic-amax QDQ as one fused CUDA graph."""
+    core = (
+        _compiled_nvfp4_dynamic_qdq_core
+        if x.is_cuda
+        else _nvfp4_dynamic_qdq_core
+    )
+    return core(x, group_size)
+
+
+def _can_use_triton_qdq(
+    x: torch.Tensor,
+    group_size: int,
+    *,
+    minimum_numel: int,
+) -> bool:
+    return (
+        compiled_triton_fixed_scale_qdq is not None
+        and x.is_cuda
+        and x.is_contiguous()
+        and x.dtype in (torch.bfloat16, torch.float16)
+        and group_size == NVFP4_BLOCK_SIZE
+        and x.numel() >= minimum_numel
+    )
+
+
+def _run_fast_fixed_nvfp4_qdq_core(
+    x: torch.Tensor,
+    input_global_scale: torch.Tensor,
+    group_size: int,
+) -> torch.Tensor:
+    """Use the one-kernel Triton path when its supported fast path applies."""
+    if _can_use_triton_qdq(
+        x,
+        group_size,
+        minimum_numel=_TRITON_FIXED_MIN_NUMEL,
+    ):
+        assert compiled_triton_fixed_scale_qdq is not None
+        return compiled_triton_fixed_scale_qdq(x, input_global_scale)
+    return _run_nvfp4_qdq_core(x, input_global_scale, group_size)
+
+
+def _run_fast_dynamic_nvfp4_qdq_core(
+    x: torch.Tensor,
+    group_size: int,
+) -> torch.Tensor:
+    """Choose the measured fastest exact dynamic-amax implementation."""
+    if (
+        compiled_triton_dynamic_qdq is not None
+        and _can_use_triton_qdq(
+            x,
+            group_size,
+            minimum_numel=_TRITON_DYNAMIC_MIN_NUMEL,
+        )
+    ):
+        return compiled_triton_dynamic_qdq(x)
+    return _run_nvfp4_dynamic_qdq_core(x, group_size)
+
+
+def _run_fast_per_expert_dynamic_nvfp4_qdq_core(
+    x: torch.Tensor,
+    tokens_per_expert: torch.Tensor,
+    group_size: int,
+) -> torch.Tensor:
+    """Apply per-expert dynamic scaling without split/loop/cat."""
+    if (
+        compiled_triton_per_expert_dynamic_qdq is not None
+        and _can_use_triton_qdq(
+            x,
+            group_size,
+            minimum_numel=_TRITON_FIXED_MIN_NUMEL,
+        )
+    ):
+        return compiled_triton_per_expert_dynamic_qdq(
+            x,
+            tokens_per_expert,
+        )
+    core = (
+        _compiled_nvfp4_per_expert_dynamic_qdq_core
+        if x.is_cuda
+        else _nvfp4_per_expert_dynamic_qdq_core
+    )
+    return core(x, tokens_per_expert, group_size)
 
 
 def _validate_operand(
@@ -209,15 +385,103 @@ def _validate_operand(
         )
 
 
-def _validate_input_global_scale(scale: torch.Tensor) -> torch.Tensor:
-    scale = scale.to(dtype=torch.float32).reshape(-1)
-    if scale.numel() != 1:
-        raise ValueError("input_global_scale must contain exactly one value")
-    if not bool(torch.isfinite(scale).all().item()) or not bool(
-        (scale > 0).all().item()
-    ):
-        raise ValueError("input_global_scale must be finite and positive")
-    return scale
+@lru_cache(maxsize=256)
+def _cached_cuda_scalar(
+    value: float,
+    device_index: int,
+) -> torch.Tensor:
+    """Keep frequently reused Python scales on-device without reallocating."""
+    return torch.tensor(
+        value,
+        dtype=torch.float32,
+        device=torch.device("cuda", device_index),
+    )
+
+
+def _python_scalar_on_device(
+    value: float,
+    device: torch.device,
+) -> torch.Tensor:
+    if device.type == "cuda":
+        device_index = device.index
+        if device_index is None:
+            device_index = torch.cuda.current_device()
+        return _cached_cuda_scalar(value, device_index)
+    return torch.tensor(value, dtype=torch.float32, device=device)
+
+
+def _coerce_scalar(
+    value: torch.Tensor | float,
+    *,
+    device: torch.device,
+    name: str,
+    allow_zero: bool,
+) -> torch.Tensor:
+    """Validate and convert one scalar without synchronizing CUDA."""
+    if isinstance(value, torch.Tensor):
+        if value.numel() != 1:
+            raise ValueError(f"{name} must contain exactly one value")
+        # Validate a host value before transferring it to CUDA. For an
+        # already-CUDA scale, avoiding .item() is essential to the hot path.
+        if not value.is_cuda:
+            host_value = float(value.detach().float().item())
+            valid = math.isfinite(host_value) and (
+                host_value >= 0 if allow_zero else host_value > 0
+            )
+            if not valid:
+                qualifier = "nonnegative" if allow_zero else "positive"
+                raise ValueError(f"{name} must be finite and {qualifier}")
+        if value.device == device and value.dtype == torch.float32:
+            if not value.requires_grad and value.ndim == 0:
+                return value
+            return value.detach().reshape(())
+        return value.detach().to(device=device, dtype=torch.float32).reshape(())
+
+    scalar_value = float(value)
+    valid = math.isfinite(scalar_value) and (
+        scalar_value >= 0 if allow_zero else scalar_value > 0
+    )
+    if not valid:
+        qualifier = "nonnegative" if allow_zero else "positive"
+        raise ValueError(f"{name} must be finite and {qualifier}")
+    return _python_scalar_on_device(scalar_value, device)
+
+
+def _coerce_tokens_per_expert(
+    tokens_per_expert: torch.Tensor | Sequence[int],
+    *,
+    x: torch.Tensor,
+) -> torch.Tensor:
+    """Normalize expert token counts while avoiding CUDA synchronization."""
+    if isinstance(tokens_per_expert, torch.Tensor):
+        if tokens_per_expert.ndim != 1 or tokens_per_expert.numel() == 0:
+            raise ValueError("tokens_per_expert must be a nonempty 1D tensor")
+        if tokens_per_expert.dtype not in (
+            torch.int8,
+            torch.int16,
+            torch.int32,
+            torch.int64,
+            torch.uint8,
+        ):
+            raise TypeError("tokens_per_expert must contain integers")
+        if not tokens_per_expert.is_cuda:
+            counts = [int(value) for value in tokens_per_expert.tolist()]
+            if any(value < 0 for value in counts):
+                raise ValueError("tokens_per_expert must be nonnegative")
+            if sum(counts) != x.shape[0]:
+                raise ValueError(
+                    "sum(tokens_per_expert) must equal x.shape[0]"
+                )
+        return tokens_per_expert.to(device=x.device, dtype=torch.int64)
+
+    counts = [int(value) for value in tokens_per_expert]
+    if not counts:
+        raise ValueError("tokens_per_expert must be nonempty")
+    if any(value < 0 for value in counts):
+        raise ValueError("tokens_per_expert must be nonnegative")
+    if sum(counts) != x.shape[0]:
+        raise ValueError("sum(tokens_per_expert) must equal x.shape[0]")
+    return torch.tensor(counts, dtype=torch.int64, device=x.device)
 
 
 def calculate_input_global_scale(
@@ -233,25 +497,16 @@ def calculate_input_global_scale(
     if global_amax is None:
         amax = x.abs().amax().float()
     else:
-        amax = torch.as_tensor(
+        amax = _coerce_scalar(
             global_amax,
-            dtype=torch.float32,
             device=x.device,
-        ).reshape(-1)
-        if amax.numel() != 1:
-            raise ValueError("global_amax must contain exactly one value")
-        if not bool(torch.isfinite(amax).all().item()) or not bool(
-            (amax >= 0).all().item()
-        ):
-            raise ValueError("global_amax must be finite and nonnegative")
-        amax = amax.reshape(())
+            name="global_amax",
+            allow_zero=True,
+        )
 
-    numerator = torch.tensor(
-        _GLOBAL_SCALE_NUMERATOR,
-        dtype=torch.float32,
-        device=x.device,
+    scale = _GLOBAL_SCALE_NUMERATOR / amax.clamp_min(
+        torch.finfo(torch.float32).tiny
     )
-    scale = numerator / amax.clamp_min(torch.finfo(torch.float32).tiny)
     scale = torch.where(amax > 0, scale, torch.ones_like(scale))
     return scale.reshape(1)
 
@@ -267,13 +522,13 @@ def _resolve_activation_input_global_scale(
             "Specify only one of input_global_scale and global_amax"
         )
     if input_global_scale is not None:
-        scale = torch.as_tensor(
+        return _coerce_scalar(
             input_global_scale,
-            dtype=torch.float32,
             device=activation.device,
+            name="input_global_scale",
+            allow_zero=False,
         )
-        return _validate_input_global_scale(scale)
-    return calculate_input_global_scale(activation, global_amax)
+    return calculate_input_global_scale(activation, global_amax).reshape(())
 
 
 # ---------------------------------------------------------------------------
@@ -297,12 +552,7 @@ def nvfp4_weight_qdq(
         group_size=group_size,
         require_2d=True,
     )
-    input_global_scale = calculate_input_global_scale(weight)
-    return _run_nvfp4_qdq_core(
-        weight,
-        input_global_scale.reshape(()),
-        group_size,
-    )
+    return _run_nvfp4_dynamic_qdq_core(weight, group_size)
 
 
 def compiled_nvfp4_weight_qdq(
@@ -316,12 +566,7 @@ def compiled_nvfp4_weight_qdq(
         group_size=group_size,
         require_2d=True,
     )
-    input_global_scale = calculate_input_global_scale(weight)
-    return _compiled_nvfp4_qdq_core(
-        weight,
-        input_global_scale.reshape(()),
-        group_size,
-    )
+    return _compiled_nvfp4_dynamic_qdq_core(weight, group_size)
 
 
 def fake_nvfp4_weight_quantization_ste(
@@ -367,6 +612,8 @@ def nvfp4_activation_qdq(
         group_size=group_size,
         require_2d=False,
     )
+    if input_global_scale is None and global_amax is None:
+        return _run_nvfp4_dynamic_qdq_core(activation, group_size)
     scale = _resolve_activation_input_global_scale(
         activation,
         input_global_scale=input_global_scale,
@@ -374,7 +621,7 @@ def nvfp4_activation_qdq(
     )
     return _run_nvfp4_qdq_core(
         activation,
-        scale.reshape(()),
+        scale,
         group_size,
     )
 
@@ -393,6 +640,8 @@ def compiled_nvfp4_activation_qdq(
         group_size=group_size,
         require_2d=False,
     )
+    if input_global_scale is None and global_amax is None:
+        return _compiled_nvfp4_dynamic_qdq_core(activation, group_size)
     scale = _resolve_activation_input_global_scale(
         activation,
         input_global_scale=input_global_scale,
@@ -400,7 +649,7 @@ def compiled_nvfp4_activation_qdq(
     )
     return _compiled_nvfp4_qdq_core(
         activation,
-        scale.reshape(()),
+        scale,
         group_size,
     )
 
@@ -408,17 +657,85 @@ def compiled_nvfp4_activation_qdq(
 class _FakeNVFP4QuantizationSTE(torch.autograd.Function):
 
     @staticmethod
-    def forward(ctx, x, group_size, input_global_scale):
+    def forward(
+        ctx: Any,
+        x: torch.Tensor,
+        group_size: int,
+        input_global_scale: torch.Tensor,
+    ) -> torch.Tensor:
         del ctx
-        return _run_nvfp4_qdq_core(
+        return _run_fast_fixed_nvfp4_qdq_core(
             x,
-            input_global_scale.reshape(()),
+            input_global_scale,
             group_size,
         )
 
     @staticmethod
-    def backward(ctx, grad_output):
+    def backward(
+        ctx: Any,
+        *grad_outputs: Any,
+    ) -> tuple[torch.Tensor, None, None]:
         del ctx
+        if len(grad_outputs) != 1:
+            raise RuntimeError(
+                "NVFP4 QDQ STE expected exactly one output gradient"
+            )
+        grad_output = grad_outputs[0]
+        return grad_output, None, None
+
+
+class _FakeNVFP4DynamicQuantizationSTE(torch.autograd.Function):
+
+    @staticmethod
+    def forward(
+        ctx: Any,
+        x: torch.Tensor,
+        group_size: int,
+    ) -> torch.Tensor:
+        del ctx
+        return _run_fast_dynamic_nvfp4_qdq_core(x, group_size)
+
+    @staticmethod
+    def backward(
+        ctx: Any,
+        *grad_outputs: Any,
+    ) -> tuple[torch.Tensor, None]:
+        del ctx
+        if len(grad_outputs) != 1:
+            raise RuntimeError(
+                "NVFP4 QDQ STE expected exactly one output gradient"
+            )
+        grad_output = grad_outputs[0]
+        return grad_output, None
+
+
+class _FakeNVFP4PerExpertDynamicQuantizationSTE(torch.autograd.Function):
+
+    @staticmethod
+    def forward(
+        ctx: Any,
+        x: torch.Tensor,
+        tokens_per_expert: torch.Tensor,
+        group_size: int,
+    ) -> torch.Tensor:
+        del ctx
+        return _run_fast_per_expert_dynamic_nvfp4_qdq_core(
+            x,
+            tokens_per_expert,
+            group_size,
+        )
+
+    @staticmethod
+    def backward(
+        ctx: Any,
+        *grad_outputs: Any,
+    ) -> tuple[torch.Tensor, None, None]:
+        del ctx
+        if len(grad_outputs) != 1:
+            raise RuntimeError(
+                "NVFP4 QDQ STE expected exactly one output gradient"
+            )
+        grad_output = grad_outputs[0]
         return grad_output, None, None
 
 
@@ -428,6 +745,7 @@ def fake_nvfp4_quantization_ste(
     global_amax: torch.Tensor | float | None = None,
     *,
     input_global_scale: torch.Tensor | float | None = None,
+    tokens_per_expert: torch.Tensor | Sequence[int] | None = None,
 ) -> torch.Tensor:
     """Generic NVFP4 QDQ + identity STE for either W or A.
 
@@ -436,6 +754,8 @@ def fake_nvfp4_quantization_ste(
     * neither scale argument: dynamically measure tensor-wide amax;
     * ``input_global_scale=...``: use a fixed encode/inverse scale;
     * ``global_amax=...``: convert the fixed amax to ``2688 / amax``.
+    * ``tokens_per_expert=...``: independently measure amax for each contiguous
+      expert segment along dimension 0, without split/loop/cat.
 
     This generic function accepts any nonempty floating tensor whose last
     dimension is divisible by ``group_size``. Use the W/A wrappers when their
@@ -447,12 +767,44 @@ def fake_nvfp4_quantization_ste(
         group_size=group_size,
         require_2d=False,
     )
-    scale = _resolve_activation_input_global_scale(
-        x,
-        input_global_scale=input_global_scale,
-        global_amax=global_amax,
-    )
-    output = _FakeNVFP4QuantizationSTE.apply(x, group_size, scale)
+    if tokens_per_expert is not None:
+        if x.ndim != 2:
+            raise ValueError(
+                "tokens_per_expert mode requires a 2D [tokens, hidden] tensor"
+            )
+        if input_global_scale is not None or global_amax is not None:
+            raise ValueError(
+                "tokens_per_expert currently supports dynamic per-expert "
+                "amax only; do not also specify a scale"
+            )
+        expert_counts = _coerce_tokens_per_expert(tokens_per_expert, x=x)
+        if torch.is_grad_enabled() and x.requires_grad:
+            output = _FakeNVFP4PerExpertDynamicQuantizationSTE.apply(
+                x,
+                expert_counts,
+                group_size,
+            )
+        else:
+            output = _run_fast_per_expert_dynamic_nvfp4_qdq_core(
+                x,
+                expert_counts,
+                group_size,
+            )
+    elif input_global_scale is None and global_amax is None:
+        if torch.is_grad_enabled() and x.requires_grad:
+            output = _FakeNVFP4DynamicQuantizationSTE.apply(x, group_size)
+        else:
+            output = _run_fast_dynamic_nvfp4_qdq_core(x, group_size)
+    else:
+        scale = _resolve_activation_input_global_scale(
+            x,
+            input_global_scale=input_global_scale,
+            global_amax=global_amax,
+        )
+        if torch.is_grad_enabled() and x.requires_grad:
+            output = _FakeNVFP4QuantizationSTE.apply(x, group_size, scale)
+        else:
+            output = _run_fast_fixed_nvfp4_qdq_core(x, scale, group_size)
     if hasattr(x, "main_grad"):
         output.main_grad = x.main_grad
     return output

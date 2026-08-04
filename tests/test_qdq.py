@@ -3,15 +3,28 @@ import math
 import pytest
 import torch
 
-import nvfp4_qdq
+import qdq
+import qdq.fp8_e4m3
+import qdq.int4
+import qdq.nvfp4
 from experiments.compare_bf16_nvfp4_linear import (
     compare_linear,
     format_comparison_markdown,
 )
-from nvfp4_qdq import fake_nvfp4_quantization_ste
-from nvfp4_qdq._core import (
+from qdq.fp8_e4m3 import fake_fp8_e4m3_quantization_ste
+from qdq.fp8_e4m3._core import (
+    FP8_E4M3_DTYPE as TORCH_FP8_E4M3_DTYPE,
+    FP8_E4M3_MAX as TORCH_FP8_E4M3_MAX,
+    _absmax_scale,
+    _quantize_bfloat16_to_fp8_e4m3,
+)
+from qdq.int4 import fake_int4_quantization_ste
+from qdq.nvfp4 import fake_nvfp4_quantization_ste
+from qdq.nvfp4._core import (
     FP8_E4M3_MIN_SUBNORMAL,
     _cast_to_fp4_e2m1,
+    _nvfp4_dynamic_qdq_core,
+    _nvfp4_qdq_core,
     _round_to_fp8_e4m3,
     calculate_input_global_scale,
     compiled_nvfp4_activation_qdq,
@@ -22,12 +35,211 @@ from nvfp4_qdq._core import (
 )
 
 
-def test_public_api_only_exports_generic_ste():
-    assert nvfp4_qdq.__all__ == ["fake_nvfp4_quantization_ste"]
+def test_public_api_exports_generic_ste():
+    assert qdq.__all__ == [
+        "fp8_e4m3",
+        "int4",
+        "nvfp4",
+        "fake_fp8_e4m3_quantization_ste",
+        "fake_int4_quantization_ste",
+        "fake_nvfp4_quantization_ste",
+    ]
+    assert qdq.fp8_e4m3.__all__ == ["fake_fp8_e4m3_quantization_ste"]
+    assert qdq.int4.__all__ == ["fake_int4_quantization_ste"]
+    assert qdq.nvfp4.__all__ == ["fake_nvfp4_quantization_ste"]
     assert (
-        nvfp4_qdq.fake_nvfp4_quantization_ste
-        is fake_nvfp4_quantization_ste
+        qdq.fake_fp8_e4m3_quantization_ste
+        is fake_fp8_e4m3_quantization_ste
     )
+    assert (
+        qdq.fp8_e4m3.fake_fp8_e4m3_quantization_ste
+        is fake_fp8_e4m3_quantization_ste
+    )
+    assert qdq.fake_int4_quantization_ste is fake_int4_quantization_ste
+    assert qdq.int4.fake_int4_quantization_ste is fake_int4_quantization_ste
+    assert qdq.fake_nvfp4_quantization_ste is fake_nvfp4_quantization_ste
+    assert qdq.nvfp4.fake_nvfp4_quantization_ste is fake_nvfp4_quantization_ste
+
+
+def test_fp8_e4m3_qdq_requires_bfloat16_cuda_input():
+    scale = torch.tensor(1.0, dtype=torch.float32)
+    with pytest.raises(TypeError, match="Expected bfloat16 input"):
+        fake_fp8_e4m3_quantization_ste(torch.randn(8), scale)
+    with pytest.raises(ValueError, match="requires a CUDA input"):
+        fake_fp8_e4m3_quantization_ste(
+            torch.randn(8, dtype=torch.bfloat16),
+            scale,
+        )
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is unavailable")
+@pytest.mark.parametrize("scale_value", [0.01, 1.0])
+def test_fp8_e4m3_qdq_matches_reference_conversion_bitwise(scale_value):
+    device = torch.device("cuda")
+    torch.manual_seed(1234)
+    x = torch.randn(257, device=device, dtype=torch.bfloat16) * 16
+    x[0] = 1000
+    x[1] = -1000
+    scale = torch.tensor(scale_value, device=device, dtype=torch.float32)
+
+    scaled = x.float() / scale
+    expected_quantized = scaled.clamp(
+        min=-TORCH_FP8_E4M3_MAX,
+        max=TORCH_FP8_E4M3_MAX,
+    ).to(TORCH_FP8_E4M3_DTYPE)
+    actual_quantized = _quantize_bfloat16_to_fp8_e4m3(x, scale)
+    assert torch.equal(
+        actual_quantized.view(torch.uint8),
+        expected_quantized.view(torch.uint8),
+    )
+
+    expected_qdq = (expected_quantized.float() * scale).to(x.dtype)
+    actual_qdq = fake_fp8_e4m3_quantization_ste(x, scale)
+    assert torch.equal(actual_qdq.view(torch.uint8), expected_qdq.view(torch.uint8))
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is unavailable")
+def test_fp8_e4m3_dynamic_scale_matches_reference_bitwise():
+    device = torch.device("cuda")
+    torch.manual_seed(4321)
+    x = torch.randn(1025, device=device, dtype=torch.bfloat16) * 8
+
+    expected_scale = x.float().abs().amax() / TORCH_FP8_E4M3_MAX
+    expected_scale = expected_scale.clamp_min(torch.finfo(torch.float32).tiny)
+    actual_scale = _absmax_scale(x)
+    assert actual_scale.dtype == torch.float32
+    assert torch.equal(actual_scale, expected_scale)
+
+    expected_quantized = (x.float() / expected_scale).clamp(
+        min=-TORCH_FP8_E4M3_MAX,
+        max=TORCH_FP8_E4M3_MAX,
+    ).to(TORCH_FP8_E4M3_DTYPE)
+    expected_qdq = (expected_quantized.float() * expected_scale).to(x.dtype)
+
+    omitted_scale = fake_fp8_e4m3_quantization_ste(x)
+    explicit_none = fake_fp8_e4m3_quantization_ste(x, scale=None)
+    assert torch.equal(
+        omitted_scale.view(torch.uint8),
+        expected_qdq.view(torch.uint8),
+    )
+    assert torch.equal(
+        explicit_none.view(torch.uint8),
+        expected_qdq.view(torch.uint8),
+    )
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is unavailable")
+def test_fp8_e4m3_dynamic_scale_handles_all_zero_input():
+    x = torch.zeros(257, device="cuda", dtype=torch.bfloat16)
+    scale = _absmax_scale(x)
+    assert torch.equal(
+        scale,
+        torch.tensor(torch.finfo(torch.float32).tiny, device="cuda"),
+    )
+    output = fake_fp8_e4m3_quantization_ste(x)
+    assert torch.equal(output.view(torch.uint8), x.view(torch.uint8))
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is unavailable")
+def test_fp8_e4m3_ste_has_identity_gradient_and_preserves_main_grad():
+    x = torch.randn(
+        4,
+        16,
+        device="cuda",
+        dtype=torch.bfloat16,
+        requires_grad=True,
+    )
+    scale = torch.tensor(0.01, device="cuda", dtype=torch.float32)
+    upstream = torch.randn_like(x)
+    main_grad = torch.randn_like(x)
+    x.main_grad = main_grad
+
+    output = fake_fp8_e4m3_quantization_ste(x, scale)
+
+    assert output.shape == x.shape
+    assert output.dtype == x.dtype
+    assert output.main_grad is main_grad
+    output.backward(upstream)
+    assert torch.equal(x.grad.view(torch.uint8), upstream.view(torch.uint8))
+
+
+def _provided_int4_qdq_reference(
+    x: torch.Tensor,
+    group_size: int,
+) -> torch.Tensor:
+    m, n = x.shape
+    block_size_m, block_size_n = 1, group_size
+
+    assert n % block_size_n == 0, (
+        "Input dimensions must be divisible by block sizes."
+    )
+
+    x_view = x.view(
+        m // block_size_m,
+        block_size_m,
+        n // block_size_n,
+        block_size_n,
+    )
+
+    x_max = x_view.abs().amax(dim=(1, 3), keepdim=True)
+
+    q_min = -8
+    q_max = 7
+    scale_denom = (q_max - q_min) / 2.0
+
+    x_scale = x_max / scale_denom
+    x_scale = torch.where(
+        x_scale == 0,
+        torch.full_like(x_scale, torch.finfo(x_scale.dtype).eps),
+        x_scale,
+    )
+
+    x_q = torch.round(x_view / x_scale)
+    x_q = x_q.clamp(q_min, q_max)
+
+    x_dequant_view = x_q * x_scale
+    x_out = x_dequant_view.view_as(x).to(x.dtype)
+
+    return x_out
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_int4_qdq_is_bitwise_equal_to_provided_algorithm(dtype):
+    torch.manual_seed(1234)
+    x = torch.randn(7, 32, dtype=dtype)
+    expected = _provided_int4_qdq_reference(x, group_size=8)
+    actual = fake_int4_quantization_ste(x, group_size=8)
+    assert torch.equal(actual.view(torch.uint8), expected.view(torch.uint8))
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_int4_qdq_zero_shape_and_dtype(dtype):
+    x = torch.zeros(3, 32, dtype=dtype)
+    output = fake_int4_quantization_ste(x, group_size=16)
+    assert output.shape == x.shape
+    assert output.dtype == x.dtype
+    assert torch.equal(output.view(torch.uint8), x.view(torch.uint8))
+
+
+def test_int4_ste_has_identity_gradient_and_preserves_main_grad():
+    x = torch.randn(4, 16, requires_grad=True)
+    upstream = torch.randn_like(x)
+    main_grad = torch.randn_like(x)
+    x.main_grad = main_grad
+
+    output = fake_int4_quantization_ste(x, group_size=8)
+
+    assert output.main_grad is main_grad
+    output.backward(upstream)
+    torch.testing.assert_close(x.grad, upstream, rtol=0, atol=0)
+
+
+def test_int4_qdq_requires_divisible_last_dimension():
+    with pytest.raises(
+        AssertionError,
+        match="Input dimensions must be divisible by block sizes",
+    ):
+        fake_int4_quantization_ste(torch.randn(2, 17), group_size=8)
 
 
 def test_fp4_e2m1_ties_to_even():
@@ -90,6 +302,16 @@ def test_activation_fixed_input_global_scale_matches_equivalent_amax():
     )
 
 
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
+def test_fused_dynamic_graph_is_bitwise_equal_to_separate_scale(dtype):
+    torch.manual_seed(1234)
+    x = torch.randn(7, 32, dtype=dtype)
+    scale = calculate_input_global_scale(x).reshape(())
+    separate = _nvfp4_qdq_core(x, scale, 16)
+    fused = _nvfp4_dynamic_qdq_core(x, 16)
+    assert torch.equal(fused.view(torch.uint8), separate.view(torch.uint8))
+
+
 def test_activation_rejects_both_scale_forms():
     with pytest.raises(ValueError, match="Specify only one"):
         nvfp4_activation_qdq(
@@ -150,6 +372,47 @@ def test_generic_ste_supports_weight_and_fixed_or_dynamic_activation():
         activation_fixed.grad,
         torch.ones_like(activation_fixed),
     )
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32])
+def test_per_expert_qdq_matches_split_loop_and_cat_bitwise(dtype):
+    torch.manual_seed(1234)
+    counts = [2, 0, 3, 1]
+    x = torch.randn(sum(counts), 32, dtype=dtype)
+    expected = torch.cat(
+        [
+            nvfp4_activation_qdq(chunk) if chunk.numel() else chunk
+            for chunk in torch.split(x, counts, dim=0)
+        ],
+        dim=0,
+    )
+    actual = fake_nvfp4_quantization_ste(
+        x,
+        tokens_per_expert=counts,
+    )
+    assert torch.equal(actual.view(torch.uint8), expected.view(torch.uint8))
+
+
+def test_per_expert_qdq_ste_has_identity_gradient():
+    counts = torch.tensor([2, 0, 3, 1], dtype=torch.int64)
+    x = torch.randn(6, 32, requires_grad=True)
+    upstream = torch.randn_like(x)
+    fake_nvfp4_quantization_ste(
+        x,
+        tokens_per_expert=counts,
+    ).backward(upstream)
+    torch.testing.assert_close(x.grad, upstream, rtol=0, atol=0)
+
+
+def test_per_expert_qdq_validates_counts():
+    x = torch.randn(6, 32)
+    with pytest.raises(ValueError, match=r"sum\(tokens_per_expert\)"):
+        fake_nvfp4_quantization_ste(x, tokens_per_expert=[2, 3])
+    with pytest.raises(ValueError, match="2D"):
+        fake_nvfp4_quantization_ste(
+            torch.randn(2, 3, 32),
+            tokens_per_expert=[2],
+        )
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])

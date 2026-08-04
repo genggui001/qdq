@@ -12,7 +12,7 @@ from typing import Any
 import torch
 import torch.nn.functional as F
 
-from nvfp4_qdq._core import (
+from qdq.nvfp4._core import (
     FP4_E2M1_MAX,
     FP8_E4M3_MAX,
     fake_nvfp4_activation_quantization_ste,

@@ -1,6 +1,6 @@
 # 实验代码
 
-这里的脚本用于验证 `nvfp4_qdq` 的数值精度，不属于 pip 包的公共 API。
+这里的脚本用于验证 `qdq` 各量化格式的数值精度，不属于 pip 包的公共 API。
 请先在项目根目录安装 editable package：
 
 ```bash
@@ -15,6 +15,39 @@ python experiments/compare_bf16_nvfp4_linear.py --help
 
 该脚本包括 BF16、W-only QDQ、W4A4 固定/动态 scale、CrossEntropy 以及
 STE backward 精度实验。
+
+## QDQ 性能与逐位验证
+
+公共 API 的 A100 性能、原 PyTorch 路径对比、forward 原始位和 identity-STE
+梯度检查：
+
+```bash
+PYTHONPATH=src python experiments/benchmark_qdq.py \
+  --rows 65536 --hidden 2048 \
+  --warmup 5 --iterations 10 --repeats 3
+```
+
+`prototype_triton_qdq.py` 保留了不同 Triton block size 的调优实验，不属于
+pip 包接口。
+
+MoE FC2 输入的 per-expert global scale 融合 QDQ：
+
+```bash
+PYTHONPATH=src python experiments/benchmark_per_expert_qdq.py \
+  --tokens 65536 --hidden 2048 --experts 256 \
+  --warmup 3 --iterations 10 --repeats 3
+```
+
+## FP8 E4M3 KV-cache 转换对比
+
+`compare_kv_cache_fp8.py` 对比 Torch FP8 E4M3 参考转换、vLLM
+`convert_fp8` 以及实际 paged KV-cache 写入路径：
+
+```bash
+python experiments/compare_kv_cache_fp8.py --device cuda:0
+```
+
+`qdq.fp8_e4m3` 的量化阶段采用该脚本中相同的 scaled saturating conversion。
 
 ## RTX 5090 原生 NVFP4-A4 对比
 

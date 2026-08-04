@@ -1,11 +1,11 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=68", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "nvfp4_qdq"
-version = "0.1.0"
-description = "A100-compatible PyTorch simulation of 1x16 NVFP4 quantize-dequantize with STE"
+name = "qdq"
+version = "0.5.0"
+description = "Extensible PyTorch quantize-dequantize simulation operators with STE"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
@@ -30,6 +30,12 @@ package-dir = {"" = "src"}
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+qdq = ["py.typed"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src", "."]
+
+[tool.pyright]
+extraPaths = ["src"]

@@ -1,0 +1,589 @@
+{
+  "fixed_input_global_scale": {
+    "configuration": {
+      "operation": "output = activation @ weight.T",
+      "dtype": "torch.bfloat16",
+      "tokens": 1024,
+      "in_features": 2048,
+      "out_features": 512,
+      "group_size": 16,
+      "seed": 1234,
+      "weight_initialization": "he_normal_fan_in",
+      "weight_initialization_std": 0.03125,
+      "loss": "cross_entropy",
+      "target": "int64 class indices",
+      "loss_accumulation_dtype": "torch.float32",
+      "activation_quantized": true,
+      "weight_quantized": true,
+      "device": "cuda",
+      "device_name": "NVIDIA A100-SXM4-80GB",
+      "compute_capability": [
+        8,
+        0
+      ],
+      "activation_global_amax_mode": "fixed",
+      "measured_activation_amax": 4.90625,
+      "effective_activation_global_amax": 20.519083969465647,
+      "effective_activation_input_global_scale": 131.0
+    },
+    "loss": {
+      "bf16": 7.186119079589844,
+      "test": 7.189540863037109,
+      "absolute_error": 0.003421783447265625,
+      "relative_error": 0.0004761657035414625
+    },
+    "comparison": {
+      "y_avg_abs": 0.1521969437599182,
+      "y_max_abs": 0.9326171875,
+      "loss_avg_abs": 0.1499866545200348,
+      "loss_max_abs": 0.6115484237670898,
+      "dw_avg_abs": 9.786768350750208e-05,
+      "dw_max_abs": 0.001068115234375,
+      "da_avg_abs": 2.2557856027560774e-06,
+      "da_max_abs": 2.1457672119140625e-05
+    },
+    "metrics": {
+      "activation_operand": {
+        "mae": 0.07146147638559341,
+        "rmse": 0.09518379718065262,
+        "normalized_rmse": 0.09512189775705338,
+        "relative_l2": 0.09512189030647278,
+        "max_abs_error": 0.65625,
+        "cosine_similarity": 0.9954794049263,
+        "sqnr_db": 20.434389114379883,
+        "reference_abs_max": 4.90625,
+        "actual_abs_max": 4.75
+      },
+      "weight_operand": {
+        "mae": 0.0022349217906594276,
+        "rmse": 0.0029785155784338713,
+        "normalized_rmse": 0.09526064991950989,
+        "relative_l2": 0.09526064991950989,
+        "max_abs_error": 0.02197265625,
+        "cosine_similarity": 0.995464563369751,
+        "sqnr_db": 20.421730041503906,
+        "reference_abs_max": 0.1591796875,
+        "actual_abs_max": 0.1591796875
+      },
+      "forward_output": {
+        "mae": 0.1521969437599182,
+        "rmse": 0.1907992959022522,
+        "normalized_rmse": 0.1347595900297165,
+        "relative_l2": 0.1347595900297165,
+        "max_abs_error": 0.9326171875,
+        "cosine_similarity": 0.9909279346466064,
+        "sqnr_db": 17.40880584716797,
+        "reference_abs_max": 6.75,
+        "actual_abs_max": 6.40625
+      },
+      "per_sample_loss": {
+        "mae": 0.1499866545200348,
+        "rmse": 0.18806567788124084,
+        "normalized_rmse": 0.025735709816217422,
+        "relative_l2": 0.025735709816217422,
+        "max_abs_error": 0.6115484237670898,
+        "cosine_similarity": 0.999669075012207,
+        "sqnr_db": 31.78927993774414,
+        "reference_abs_max": 11.019620895385742,
+        "actual_abs_max": 11.24748420715332
+      },
+      "backward_output_grad": {
+        "mae": 2.8920021577505395e-07,
+        "rmse": 8.997805025501293e-07,
+        "normalized_rmse": 0.02075004391372204,
+        "relative_l2": 0.02075004205107689,
+        "max_abs_error": 7.724761962890625e-05,
+        "cosine_similarity": 0.9997848868370056,
+        "sqnr_db": 33.65962219238281,
+        "reference_abs_max": 0.0009765625,
+        "actual_abs_max": 0.0009765625
+      },
+      "backward_activation_grad": {
+        "mae": 2.2557856027560774e-06,
+        "rmse": 2.9928858111816226e-06,
+        "normalized_rmse": 0.09751755744218826,
+        "relative_l2": 0.09751756489276886,
+        "max_abs_error": 2.1457672119140625e-05,
+        "cosine_similarity": 0.9952468872070312,
+        "sqnr_db": 20.218341827392578,
+        "reference_abs_max": 0.00015926361083984375,
+        "actual_abs_max": 0.00016021728515625
+      },
+      "backward_weight_grad": {
+        "mae": 9.786768350750208e-05,
+        "rmse": 0.00013537623453885317,
+        "normalized_rmse": 0.09738007187843323,
+        "relative_l2": 0.09738007187843323,
+        "max_abs_error": 0.001068115234375,
+        "cosine_similarity": 0.9952623248100281,
+        "sqnr_db": 20.23059844970703,
+        "reference_abs_max": 0.00994873046875,
+        "actual_abs_max": 0.01007080078125
+      }
+    }
+  },
+  "dynamic_activation_amax": {
+    "configuration": {
+      "operation": "output = activation @ weight.T",
+      "dtype": "torch.bfloat16",
+      "tokens": 1024,
+      "in_features": 2048,
+      "out_features": 512,
+      "group_size": 16,
+      "seed": 1234,
+      "weight_initialization": "he_normal_fan_in",
+      "weight_initialization_std": 0.03125,
+      "loss": "cross_entropy",
+      "target": "int64 class indices",
+      "loss_accumulation_dtype": "torch.float32",
+      "activation_quantized": true,
+      "weight_quantized": true,
+      "device": "cuda",
+      "device_name": "NVIDIA A100-SXM4-80GB",
+      "compute_capability": [
+        8,
+        0
+      ],
+      "activation_global_amax_mode": "dynamic",
+      "measured_activation_amax": 4.90625,
+      "effective_activation_global_amax": 4.90625,
+      "effective_activation_input_global_scale": 547.8726114649681
+    },
+    "loss": {
+      "bf16": 7.186119079589844,
+      "test": 7.191431045532227,
+      "absolute_error": 0.0053119659423828125,
+      "relative_error": 0.0007391981518188256
+    },
+    "comparison": {
+      "y_avg_abs": 0.1521362066268921,
+      "y_max_abs": 0.90625,
+      "loss_avg_abs": 0.14794513583183289,
+      "loss_max_abs": 0.6200065612792969,
+      "dw_avg_abs": 9.78748794295825e-05,
+      "dw_max_abs": 0.0010986328125,
+      "da_avg_abs": 2.2551116671820637e-06,
+      "da_max_abs": 2.193450927734375e-05
+    },
+    "metrics": {
+      "activation_operand": {
+        "mae": 0.07151522487401962,
+        "rmse": 0.09537559002637863,
+        "normalized_rmse": 0.09531356394290924,
+        "relative_l2": 0.09531355649232864,
+        "max_abs_error": 0.640625,
+        "cosine_similarity": 0.9954596161842346,
+        "sqnr_db": 20.41690444946289,
+        "reference_abs_max": 4.90625,
+        "actual_abs_max": 4.90625
+      },
+      "weight_operand": {
+        "mae": 0.0022349217906594276,
+        "rmse": 0.0029785155784338713,
+        "normalized_rmse": 0.09526064991950989,
+        "relative_l2": 0.09526064991950989,
+        "max_abs_error": 0.02197265625,
+        "cosine_similarity": 0.995464563369751,
+        "sqnr_db": 20.421730041503906,
+        "reference_abs_max": 0.1591796875,
+        "actual_abs_max": 0.1591796875
+      },
+      "forward_output": {
+        "mae": 0.1521362066268921,
+        "rmse": 0.19076253473758698,
+        "normalized_rmse": 0.1347336322069168,
+        "relative_l2": 0.1347336322069168,
+        "max_abs_error": 0.90625,
+        "cosine_similarity": 0.9909306764602661,
+        "sqnr_db": 17.410478591918945,
+        "reference_abs_max": 6.75,
+        "actual_abs_max": 6.3125
+      },
+      "per_sample_loss": {
+        "mae": 0.14794513583183289,
+        "rmse": 0.18543878197669983,
+        "normalized_rmse": 0.025376232340931892,
+        "relative_l2": 0.025376232340931892,
+        "max_abs_error": 0.6200065612792969,
+        "cosine_similarity": 0.9996787309646606,
+        "sqnr_db": 31.911457061767578,
+        "reference_abs_max": 11.019620895385742,
+        "actual_abs_max": 11.082010269165039
+      },
+      "backward_output_grad": {
+        "mae": 2.8872813118141494e-07,
+        "rmse": 8.940255611378234e-07,
+        "normalized_rmse": 0.020617328584194183,
+        "relative_l2": 0.020617326721549034,
+        "max_abs_error": 7.343292236328125e-05,
+        "cosine_similarity": 0.9997875690460205,
+        "sqnr_db": 33.715354919433594,
+        "reference_abs_max": 0.0009765625,
+        "actual_abs_max": 0.0009765625
+      },
+      "backward_activation_grad": {
+        "mae": 2.2551116671820637e-06,
+        "rmse": 2.9923589863756206e-06,
+        "normalized_rmse": 0.09750039130449295,
+        "relative_l2": 0.09750039130449295,
+        "max_abs_error": 2.193450927734375e-05,
+        "cosine_similarity": 0.995248556137085,
+        "sqnr_db": 20.219871520996094,
+        "reference_abs_max": 0.00015926361083984375,
+        "actual_abs_max": 0.0001583099365234375
+      },
+      "backward_weight_grad": {
+        "mae": 9.78748794295825e-05,
+        "rmse": 0.00013548678543884307,
+        "normalized_rmse": 0.0974595919251442,
+        "relative_l2": 0.0974595919251442,
+        "max_abs_error": 0.0010986328125,
+        "cosine_similarity": 0.9952529668807983,
+        "sqnr_db": 20.223506927490234,
+        "reference_abs_max": 0.00994873046875,
+        "actual_abs_max": 0.01043701171875
+      }
+    }
+  },
+  "weight_only_qdq_a16": {
+    "configuration": {
+      "operation": "output = activation @ weight.T",
+      "dtype": "torch.bfloat16",
+      "tokens": 1024,
+      "in_features": 2048,
+      "out_features": 512,
+      "group_size": 16,
+      "seed": 1234,
+      "weight_initialization": "he_normal_fan_in",
+      "weight_initialization_std": 0.03125,
+      "loss": "cross_entropy",
+      "target": "int64 class indices",
+      "loss_accumulation_dtype": "torch.float32",
+      "activation_quantized": false,
+      "weight_quantized": true,
+      "device": "cuda",
+      "device_name": "NVIDIA A100-SXM4-80GB",
+      "compute_capability": [
+        8,
+        0
+      ],
+      "activation_global_amax_mode": "not_applicable",
+      "measured_activation_amax": 4.90625,
+      "effective_activation_global_amax": null,
+      "effective_activation_input_global_scale": null
+    },
+    "loss": {
+      "bf16": 7.186119079589844,
+      "test": 7.187466621398926,
+      "absolute_error": 0.0013475418090820312,
+      "relative_error": 0.000187520105658887
+    },
+    "comparison": {
+      "y_avg_abs": 0.10760347545146942,
+      "y_max_abs": 0.640625,
+      "loss_avg_abs": 0.10598495602607727,
+      "loss_max_abs": 0.3973393440246582,
+      "dw_avg_abs": 1.6116413462441415e-05,
+      "dw_max_abs": 0.00032806396484375,
+      "da_avg_abs": 2.2246656499191886e-06,
+      "da_max_abs": 2.193450927734375e-05
+    },
+    "metrics": {
+      "activation_operand": {
+        "mae": 0.0,
+        "rmse": 0.0,
+        "normalized_rmse": 0.0,
+        "relative_l2": 0.0,
+        "max_abs_error": 0.0,
+        "cosine_similarity": 0.9999999403953552,
+        "sqnr_db": 821.817626953125,
+        "reference_abs_max": 4.90625,
+        "actual_abs_max": 4.90625
+      },
+      "weight_operand": {
+        "mae": 0.0022349217906594276,
+        "rmse": 0.0029785155784338713,
+        "normalized_rmse": 0.09526064991950989,
+        "relative_l2": 0.09526064991950989,
+        "max_abs_error": 0.02197265625,
+        "cosine_similarity": 0.995464563369751,
+        "sqnr_db": 20.421730041503906,
+        "reference_abs_max": 0.1591796875,
+        "actual_abs_max": 0.1591796875
+      },
+      "forward_output": {
+        "mae": 0.10760347545146942,
+        "rmse": 0.13494561612606049,
+        "normalized_rmse": 0.09531071037054062,
+        "relative_l2": 0.09531071037054062,
+        "max_abs_error": 0.640625,
+        "cosine_similarity": 0.9954591989517212,
+        "sqnr_db": 20.417165756225586,
+        "reference_abs_max": 6.75,
+        "actual_abs_max": 6.53125
+      },
+      "per_sample_loss": {
+        "mae": 0.10598495602607727,
+        "rmse": 0.13171494007110596,
+        "normalized_rmse": 0.01802443340420723,
+        "relative_l2": 0.01802443340420723,
+        "max_abs_error": 0.3973393440246582,
+        "cosine_similarity": 0.9998375177383423,
+        "sqnr_db": 34.88276672363281,
+        "reference_abs_max": 11.019620895385742,
+        "actual_abs_max": 11.28228759765625
+      },
+      "backward_output_grad": {
+        "mae": 2.0411965806488297e-07,
+        "rmse": 6.284700475589489e-07,
+        "normalized_rmse": 0.014493292197585106,
+        "relative_l2": 0.014493291266262531,
+        "max_abs_error": 7.152557373046875e-05,
+        "cosine_similarity": 0.9998950958251953,
+        "sqnr_db": 36.77666473388672,
+        "reference_abs_max": 0.0009765625,
+        "actual_abs_max": 0.0009765625
+      },
+      "backward_activation_grad": {
+        "mae": 2.2246656499191886e-06,
+        "rmse": 2.957377319035004e-06,
+        "normalized_rmse": 0.09636057913303375,
+        "relative_l2": 0.09636057913303375,
+        "max_abs_error": 2.193450927734375e-05,
+        "cosine_similarity": 0.9953588843345642,
+        "sqnr_db": 20.322010040283203,
+        "reference_abs_max": 0.00015926361083984375,
+        "actual_abs_max": 0.00015926361083984375
+      },
+      "backward_weight_grad": {
+        "mae": 1.6116413462441415e-05,
+        "rmse": 2.121328543580603e-05,
+        "normalized_rmse": 0.015259334817528725,
+        "relative_l2": 0.015259334817528725,
+        "max_abs_error": 0.00032806396484375,
+        "cosine_similarity": 0.9998835325241089,
+        "sqnr_db": 36.329288482666016,
+        "reference_abs_max": 0.00994873046875,
+        "actual_abs_max": 0.00994873046875
+      }
+    }
+  },
+  "bf16_no_quantization": {
+    "configuration": {
+      "operation": "output = activation @ weight.T",
+      "dtype": "torch.bfloat16",
+      "tokens": 1024,
+      "in_features": 2048,
+      "out_features": 512,
+      "group_size": 16,
+      "seed": 1234,
+      "weight_initialization": "he_normal_fan_in",
+      "weight_initialization_std": 0.03125,
+      "loss": "cross_entropy",
+      "target": "int64 class indices",
+      "loss_accumulation_dtype": "torch.float32",
+      "activation_quantized": false,
+      "weight_quantized": false,
+      "device": "cuda",
+      "device_name": "NVIDIA A100-SXM4-80GB",
+      "compute_capability": [
+        8,
+        0
+      ],
+      "activation_global_amax_mode": "not_applicable",
+      "measured_activation_amax": 4.90625,
+      "effective_activation_global_amax": null,
+      "effective_activation_input_global_scale": null
+    },
+    "loss": {
+      "bf16": 7.186119079589844,
+      "test": 7.186119079589844,
+      "absolute_error": 0.0,
+      "relative_error": 0.0
+    },
+    "comparison": {
+      "y_avg_abs": 0.0,
+      "y_max_abs": 0.0,
+      "loss_avg_abs": 0.0,
+      "loss_max_abs": 0.0,
+      "dw_avg_abs": 0.0,
+      "dw_max_abs": 0.0,
+      "da_avg_abs": 0.0,
+      "da_max_abs": 0.0
+    },
+    "metrics": {
+      "activation_operand": {
+        "mae": 0.0,
+        "rmse": 0.0,
+        "normalized_rmse": 0.0,
+        "relative_l2": 0.0,
+        "max_abs_error": 0.0,
+        "cosine_similarity": 0.9999999403953552,
+        "sqnr_db": 821.817626953125,
+        "reference_abs_max": 4.90625,
+        "actual_abs_max": 4.90625
+      },
+      "weight_operand": {
+        "mae": 0.0,
+        "rmse": 0.0,
+        "normalized_rmse": 0.0,
+        "relative_l2": 0.0,
+        "max_abs_error": 0.0,
+        "cosine_similarity": 1.0,
+        "sqnr_db": 788.703369140625,
+        "reference_abs_max": 0.1591796875,
+        "actual_abs_max": 0.1591796875
+      },
+      "forward_output": {
+        "mae": 0.0,
+        "rmse": 0.0,
+        "normalized_rmse": 0.0,
+        "relative_l2": 0.0,
+        "max_abs_error": 0.0,
+        "cosine_similarity": 1.0000001192092896,
+        "sqnr_db": 818.8117065429688,
+        "reference_abs_max": 6.75,
+        "actual_abs_max": 6.75
+      },
+      "per_sample_loss": {
+        "mae": 0.0,
+        "rmse": 0.0,
+        "normalized_rmse": 0.0,
+        "relative_l2": 0.0,
+        "max_abs_error": 0.0,
+        "cosine_similarity": 1.0,
+        "sqnr_db": 805.97412109375,
+        "reference_abs_max": 11.019620895385742,
+        "actual_abs_max": 11.019620895385742
+      },
+      "backward_output_grad": {
+        "mae": 0.0,
+        "rmse": 0.0,
+        "normalized_rmse": 0.0,
+        "relative_l2": 0.0,
+        "max_abs_error": 0.0,
+        "cosine_similarity": 1.000000238418579,
+        "sqnr_db": 728.53369140625,
+        "reference_abs_max": 0.0009765625,
+        "actual_abs_max": 0.0009765625
+      },
+      "backward_activation_grad": {
+        "mae": 0.0,
+        "rmse": 0.0,
+        "normalized_rmse": 0.0,
+        "relative_l2": 0.0,
+        "max_abs_error": 0.0,
+        "cosine_similarity": 1.0,
+        "sqnr_db": 731.5521240234375,
+        "reference_abs_max": 0.00015926361083984375,
+        "actual_abs_max": 0.00015926361083984375
+      },
+      "backward_weight_grad": {
+        "mae": 0.0,
+        "rmse": 0.0,
+        "normalized_rmse": 0.0,
+        "relative_l2": 0.0,
+        "max_abs_error": 0.0,
+        "cosine_similarity": 1.0000001192092896,
+        "sqnr_db": 761.6631469726562,
+        "reference_abs_max": 0.00994873046875,
+        "actual_abs_max": 0.00994873046875
+      }
+    }
+  },
+  "vllm_apply_fp4_marlin_linear_nvfp4_a16": {
+    "configuration": {
+      "method": "vLLM apply_fp4_marlin_linear (NVFP4-A16)",
+      "operation": "output = activation_bf16 @ weight_nvfp4.T",
+      "dtype": "torch.bfloat16",
+      "tokens": 1024,
+      "in_features": 2048,
+      "out_features": 512,
+      "group_size": 16,
+      "seed": 1234,
+      "weight_initialization": "he_normal_fan_in",
+      "weight_initialization_std": 0.03125,
+      "loss": "cross_entropy",
+      "loss_accumulation_dtype": "torch.float32",
+      "device": "cuda",
+      "device_name": "NVIDIA A100-SXM4-80GB",
+      "compute_capability": [
+        8,
+        0
+      ],
+      "weight_amax": 0.1591796875,
+      "weight_encode_global_scale": 16886.576171875,
+      "weight_quantizer": "vLLM ref_nvfp4_quant",
+      "forward_kernel": "vLLM apply_fp4_marlin_linear",
+      "activation_quantized": false,
+      "backward": "identity STE; vLLM Marlin itself is inference-only"
+    },
+    "comparison": {
+      "y_avg_abs": 0.10747426748275757,
+      "y_max_abs": 0.640625,
+      "loss_avg_abs": 0.10581612586975098,
+      "loss_max_abs": 0.40511655807495117,
+      "dw_avg_abs": 1.6107584087876603e-05,
+      "dw_max_abs": 0.00032806396484375,
+      "da_avg_abs": 2.224559239039081e-06,
+      "da_max_abs": 2.193450927734375e-05
+    },
+    "metrics": {
+      "forward_output": {
+        "mae": 0.10747426748275757,
+        "rmse": 0.13478869199752808,
+        "normalized_rmse": 0.09519987553358078,
+        "relative_l2": 0.09519987553358078,
+        "max_abs_error": 0.640625,
+        "cosine_similarity": 0.9954688549041748,
+        "sqnr_db": 20.42727279663086,
+        "reference_abs_max": 6.75,
+        "actual_abs_max": 6.5
+      },
+      "per_sample_loss": {
+        "mae": 0.10581612586975098,
+        "rmse": 0.13168562948703766,
+        "normalized_rmse": 0.018020423129200935,
+        "relative_l2": 0.018020423129200935,
+        "max_abs_error": 0.40511655807495117,
+        "cosine_similarity": 0.9998376369476318,
+        "sqnr_db": 34.884700775146484,
+        "reference_abs_max": 11.019620895385742,
+        "actual_abs_max": 11.281698226928711
+      },
+      "backward_activation_grad": {
+        "mae": 2.224559239039081e-06,
+        "rmse": 2.9572597668447997e-06,
+        "normalized_rmse": 0.09635674953460693,
+        "relative_l2": 0.09635674208402634,
+        "max_abs_error": 2.193450927734375e-05,
+        "cosine_similarity": 0.9953591227531433,
+        "sqnr_db": 20.322359085083008,
+        "reference_abs_max": 0.00015926361083984375,
+        "actual_abs_max": 0.00015926361083984375
+      },
+      "backward_weight_grad": {
+        "mae": 1.6107584087876603e-05,
+        "rmse": 2.119967211910989e-05,
+        "normalized_rmse": 0.015249541960656643,
+        "relative_l2": 0.015249541960656643,
+        "max_abs_error": 0.00032806396484375,
+        "cosine_similarity": 0.999883770942688,
+        "sqnr_db": 36.33486557006836,
+        "reference_abs_max": 0.00994873046875,
+        "actual_abs_max": 0.00994873046875
+      },
+      "marlin_vs_dequantized_weight_bf16_gemm": {
+        "mae": 0.0017800007481127977,
+        "rmse": 0.0035172628704458475,
+        "normalized_rmse": 0.0024836149532347918,
+        "relative_l2": 0.0024836149532347918,
+        "max_abs_error": 0.03125,
+        "cosine_similarity": 0.9999969005584717,
+        "sqnr_db": 52.09831237792969,
+        "reference_abs_max": 6.5,
+        "actual_abs_max": 6.5
+      }
+    }
+  }
+}

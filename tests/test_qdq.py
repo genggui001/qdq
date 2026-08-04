@@ -1,0 +1,331 @@
+import math
+
+import pytest
+import torch
+
+import nvfp4_qdq
+from experiments.compare_bf16_nvfp4_linear import (
+    compare_linear,
+    format_comparison_markdown,
+)
+from nvfp4_qdq import fake_nvfp4_quantization_ste
+from nvfp4_qdq._core import (
+    FP8_E4M3_MIN_SUBNORMAL,
+    _cast_to_fp4_e2m1,
+    _round_to_fp8_e4m3,
+    calculate_input_global_scale,
+    compiled_nvfp4_activation_qdq,
+    compiled_nvfp4_weight_qdq,
+    fake_nvfp4_activation_quantization_ste,
+    nvfp4_activation_qdq,
+    nvfp4_weight_qdq,
+)
+
+
+def test_public_api_only_exports_generic_ste():
+    assert nvfp4_qdq.__all__ == ["fake_nvfp4_quantization_ste"]
+    assert (
+        nvfp4_qdq.fake_nvfp4_quantization_ste
+        is fake_nvfp4_quantization_ste
+    )
+
+
+def test_fp4_e2m1_ties_to_even():
+    x = torch.tensor([0.25, 0.75, 1.25, 1.75, 2.5, 3.5, 5.0, 5.01])
+    expected = torch.tensor([0.0, 1.0, 1.0, 2.0, 2.0, 4.0, 4.0, 6.0])
+    torch.testing.assert_close(_cast_to_fp4_e2m1(x), expected)
+    torch.testing.assert_close(_cast_to_fp4_e2m1(-x), -expected)
+
+
+def test_fp8_e4m3_zero_subnormal_and_ties():
+    x = torch.tensor(
+        [
+            0.0,
+            0.5 * FP8_E4M3_MIN_SUBNORMAL,
+            FP8_E4M3_MIN_SUBNORMAL,
+            7.5 * FP8_E4M3_MIN_SUBNORMAL,
+            1.0625,
+        ]
+    )
+    # Halfway from 1.0 to 1.125 rounds to the even encoded mantissa (1.0).
+    expected = torch.tensor(
+        [0.0, 0.0, FP8_E4M3_MIN_SUBNORMAL, 8 * FP8_E4M3_MIN_SUBNORMAL, 1.0]
+    )
+    torch.testing.assert_close(_round_to_fp8_e4m3(x), expected)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_activation_qdq_shape_dtype_and_zero(dtype):
+    x = torch.zeros(2, 3, 32, dtype=dtype)
+    y = nvfp4_activation_qdq(x)
+    assert y.shape == x.shape
+    assert y.dtype == x.dtype
+    torch.testing.assert_close(y, x)
+
+
+def test_activation_qdq_exact_codebook_block():
+    codebook = torch.tensor([0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0])
+    x = torch.cat((codebook, -codebook)).reshape(1, 1, 16)
+    # global_amax=2688 makes s_global=1; block_amax=6 makes s_block=1.
+    y = nvfp4_activation_qdq(x, global_amax=448.0 * 6.0)
+    torch.testing.assert_close(y, x)
+
+
+def test_activation_fixed_input_global_scale_matches_equivalent_amax():
+    x = torch.randn(3, 32, dtype=torch.bfloat16)
+    input_global_scale = 131.0
+    equivalent_amax = 448.0 * 6.0 / input_global_scale
+
+    fixed_scale = nvfp4_activation_qdq(
+        x,
+        input_global_scale=input_global_scale,
+    )
+    fixed_amax = nvfp4_activation_qdq(x, global_amax=equivalent_amax)
+    torch.testing.assert_close(fixed_scale, fixed_amax, rtol=0, atol=0)
+
+    resolved = calculate_input_global_scale(x, equivalent_amax)
+    torch.testing.assert_close(
+        resolved,
+        torch.tensor([input_global_scale]),
+    )
+
+
+def test_activation_rejects_both_scale_forms():
+    with pytest.raises(ValueError, match="Specify only one"):
+        nvfp4_activation_qdq(
+            torch.randn(2, 16),
+            global_amax=20.0,
+            input_global_scale=131.0,
+        )
+
+
+def test_activation_uses_independent_last_dim_blocks():
+    x = torch.cat((torch.linspace(-1, 1, 16), torch.linspace(-100, 100, 16)))
+    y = nvfp4_activation_qdq(x.reshape(1, 1, 32))
+    assert y.shape == (1, 1, 32)
+    assert torch.isfinite(y).all()
+    assert y[..., :16].abs().max() < y[..., 16:].abs().max()
+
+
+def test_activation_ste_has_identity_gradient():
+    x = torch.randn(2, 4, 16, requires_grad=True)
+    upstream = torch.randn_like(x)
+    y = fake_nvfp4_activation_quantization_ste(x)
+    y.backward(upstream)
+    torch.testing.assert_close(x.grad, upstream)
+
+
+def test_generic_ste_supports_weight_and_fixed_or_dynamic_activation():
+    weight = torch.randn(4, 32, requires_grad=True)
+    activation_dynamic = torch.randn(2, 3, 32, requires_grad=True)
+    activation_fixed = activation_dynamic.detach().clone().requires_grad_(True)
+
+    weight_output = fake_nvfp4_quantization_ste(weight)
+    dynamic_output = fake_nvfp4_quantization_ste(activation_dynamic)
+    fixed_output = fake_nvfp4_quantization_ste(
+        activation_fixed,
+        input_global_scale=131.0,
+    )
+
+    torch.testing.assert_close(weight_output, nvfp4_weight_qdq(weight))
+    torch.testing.assert_close(
+        dynamic_output,
+        nvfp4_activation_qdq(activation_dynamic),
+    )
+    torch.testing.assert_close(
+        fixed_output,
+        nvfp4_activation_qdq(
+            activation_fixed,
+            input_global_scale=131.0,
+        ),
+    )
+
+    (weight_output.sum() + dynamic_output.sum() + fixed_output.sum()).backward()
+    torch.testing.assert_close(weight.grad, torch.ones_like(weight))
+    torch.testing.assert_close(
+        activation_dynamic.grad,
+        torch.ones_like(activation_dynamic),
+    )
+    torch.testing.assert_close(
+        activation_fixed.grad,
+        torch.ones_like(activation_fixed),
+    )
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_weight_qdq_shape_dtype_and_zero(dtype):
+    weight = torch.zeros(3, 32, dtype=dtype)
+    output = nvfp4_weight_qdq(weight)
+    assert output.shape == weight.shape
+    assert output.dtype == weight.dtype
+    torch.testing.assert_close(output, weight)
+
+
+def test_weight_qdq_exact_codebook_and_matches_rowwise_activation():
+    codebook = torch.tensor([0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0])
+    weight = torch.cat((codebook, -codebook)).reshape(1, 16)
+    weight_output = nvfp4_weight_qdq(weight)
+    activation_output = nvfp4_activation_qdq(weight)
+    torch.testing.assert_close(weight_output, weight)
+    torch.testing.assert_close(weight_output, activation_output)
+
+
+def test_weight_ste_has_identity_gradient_and_preserves_main_grad():
+    weight = torch.randn(4, 16, requires_grad=True)
+    upstream = torch.randn_like(weight)
+    main_grad = torch.randn_like(weight)
+    weight.main_grad = main_grad
+    output = fake_nvfp4_quantization_ste(weight)
+    assert output.main_grad is main_grad
+    output.backward(upstream)
+    torch.testing.assert_close(weight.grad, upstream)
+
+
+def test_weight_qdq_requires_2d_tensor():
+    with pytest.raises(ValueError, match="Expected 2D weight"):
+        nvfp4_weight_qdq(torch.randn(2, 3, 16))
+
+
+def test_invalid_last_dimension():
+    with pytest.raises(ValueError, match="must be divisible"):
+        nvfp4_activation_qdq(torch.randn(2, 17))
+
+
+@pytest.mark.parametrize("loss_name", ["mse", "cross_entropy"])
+def test_bf16_nvfp4_linear_forward_backward_comparison_smoke(loss_name):
+    result = compare_linear(
+        tokens=4,
+        in_features=16,
+        out_features=32,
+        seed=7,
+        device="cpu",
+        loss_name=loss_name,
+    )
+    assert set(result["metrics"]) == {
+        "activation_operand",
+        "weight_operand",
+        "forward_output",
+        "per_sample_loss",
+        "backward_output_grad",
+        "backward_activation_grad",
+        "backward_weight_grad",
+    }
+    assert set(result["comparison"]) == {
+        "y_avg_abs",
+        "y_max_abs",
+        "loss_avg_abs",
+        "loss_max_abs",
+        "dw_avg_abs",
+        "dw_max_abs",
+        "da_avg_abs",
+        "da_max_abs",
+    }
+    assert all(math.isfinite(value) for value in result["comparison"].values())
+    assert result["configuration"]["loss"] == loss_name
+    assert result["configuration"]["weight_initialization"] == "he_normal_fan_in"
+    assert result["configuration"]["weight_initialization_std"] == pytest.approx(
+        math.sqrt(2.0 / 16)
+    )
+    assert all(math.isfinite(value) for value in result["loss"].values())
+    for metrics in result["metrics"].values():
+        assert all(math.isfinite(value) for value in metrics.values())
+
+
+def test_fixed_dynamic_markdown_comparison_format():
+    fixed_result = compare_linear(
+        tokens=4,
+        in_features=16,
+        out_features=32,
+        seed=7,
+        device="cpu",
+        activation_global_amax=20.0,
+    )
+    dynamic_result = compare_linear(
+        tokens=4,
+        in_features=16,
+        out_features=32,
+        seed=7,
+        device="cpu",
+    )
+    weight_only_result = compare_linear(
+        tokens=4,
+        in_features=16,
+        out_features=32,
+        seed=7,
+        device="cpu",
+        quantize_activation=False,
+    )
+    bf16_result = compare_linear(
+        tokens=4,
+        in_features=16,
+        out_features=32,
+        seed=7,
+        device="cpu",
+        quantize_activation=False,
+        quantize_weight=False,
+    )
+    assert all(value == 0.0 for value in bf16_result["comparison"].values())
+    markdown = format_comparison_markdown(
+        fixed_result,
+        dynamic_result,
+        vllm_marlin_result=fixed_result,
+        weight_only_result=weight_only_result,
+        bf16_result=bf16_result,
+    )
+    assert "| 方法名称 | y_avg_abs |" in markdown
+    assert "| BF16（A/W 均不量化） |" in markdown
+    assert "| 仅 W QDQ（A16） |" in markdown
+    assert "| 固定 input global scale |" in markdown
+    assert "| 动态 activation amax |" in markdown
+    assert "apply_fp4_marlin_linear" in markdown
+    assert "inference-only kernel" in markdown
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is unavailable")
+def test_a100_bf16_qdq_eager_compiled_and_ste():
+    device = torch.device("cuda")
+    assert torch.cuda.get_device_capability(device) == (8, 0)
+
+    torch.manual_seed(1234)
+    activation = torch.randn(32, 128, device=device, dtype=torch.bfloat16)
+    weight = torch.randn(64, 128, device=device, dtype=torch.bfloat16)
+
+    activation_eager = nvfp4_activation_qdq(activation)
+    weight_eager = nvfp4_weight_qdq(weight)
+    activation_compiled = compiled_nvfp4_activation_qdq(activation)
+    weight_compiled = compiled_nvfp4_weight_qdq(weight)
+
+    assert activation_eager.dtype == torch.bfloat16
+    assert weight_eager.dtype == torch.bfloat16
+    assert torch.isfinite(activation_eager).all()
+    assert torch.isfinite(weight_eager).all()
+    torch.testing.assert_close(activation_compiled, activation_eager)
+    torch.testing.assert_close(weight_compiled, weight_eager)
+
+    activation_ste = activation.detach().clone().requires_grad_(True)
+    weight_ste = weight.detach().clone().requires_grad_(True)
+    activation_upstream = torch.randn_like(activation_ste)
+    weight_upstream = torch.randn_like(weight_ste)
+    fake_nvfp4_activation_quantization_ste(activation_ste).backward(
+        activation_upstream
+    )
+    fake_nvfp4_quantization_ste(weight_ste).backward(weight_upstream)
+    torch.testing.assert_close(activation_ste.grad, activation_upstream)
+    torch.testing.assert_close(weight_ste.grad, weight_upstream)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is unavailable")
+def test_a100_bf16_nvfp4_linear_forward_backward_comparison():
+    result = compare_linear(
+        tokens=32,
+        in_features=128,
+        out_features=64,
+        seed=1234,
+        device="cuda",
+        require_a100=True,
+    )
+    assert result["configuration"]["compute_capability"] == [8, 0]
+    assert result["configuration"]["loss"] == "cross_entropy"
+    assert all(math.isfinite(value) for value in result["loss"].values())
+    for metrics in result["metrics"].values():
+        assert all(math.isfinite(value) for value in metrics.values())

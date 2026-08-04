@@ -1,0 +1,100 @@
+{
+  "configuration": {
+    "operation": "output = activation @ weight.T",
+    "dtype": "torch.bfloat16",
+    "tokens": 1024,
+    "in_features": 2048,
+    "out_features": 512,
+    "group_size": 16,
+    "seed": 1234,
+    "weight_initialization": "he_normal_fan_in",
+    "weight_initialization_std": 0.03125,
+    "loss": "cross_entropy",
+    "target": "int64 class indices",
+    "loss_accumulation_dtype": "torch.float32",
+    "device": "cuda",
+    "device_name": "NVIDIA A100-SXM4-80GB",
+    "compute_capability": [
+      8,
+      0
+    ],
+    "activation_global_amax_mode": "dynamic",
+    "measured_activation_amax": 4.90625,
+    "effective_activation_global_amax": 4.90625,
+    "effective_activation_input_global_scale": 547.8726114649681
+  },
+  "loss": {
+    "bf16": 7.186119079589844,
+    "nvfp4": 7.191431045532227,
+    "absolute_error": 0.0053119659423828125,
+    "relative_error": 0.0007391981518188256
+  },
+  "metrics": {
+    "activation_qdq": {
+      "mae": 0.07151521742343903,
+      "rmse": 0.09537559002637863,
+      "normalized_rmse": 0.09531356394290924,
+      "relative_l2": 0.09531355649232864,
+      "max_abs_error": 0.640625,
+      "cosine_similarity": 0.9954595565795898,
+      "sqnr_db": 20.416908264160156,
+      "reference_abs_max": 4.90625,
+      "actual_abs_max": 4.90625
+    },
+    "weight_qdq": {
+      "mae": 0.0022349217906594276,
+      "rmse": 0.0029785155784338713,
+      "normalized_rmse": 0.09526064991950989,
+      "relative_l2": 0.09526064991950989,
+      "max_abs_error": 0.02197265625,
+      "cosine_similarity": 0.995464563369751,
+      "sqnr_db": 20.421730041503906,
+      "reference_abs_max": 0.1591796875,
+      "actual_abs_max": 0.1591796875
+    },
+    "forward_output": {
+      "mae": 0.1521362066268921,
+      "rmse": 0.19076253473758698,
+      "normalized_rmse": 0.1347336322069168,
+      "relative_l2": 0.1347336322069168,
+      "max_abs_error": 0.90625,
+      "cosine_similarity": 0.9909306764602661,
+      "sqnr_db": 17.410480499267578,
+      "reference_abs_max": 6.75,
+      "actual_abs_max": 6.3125
+    },
+    "backward_output_grad": {
+      "mae": 2.887281027597055e-07,
+      "rmse": 8.940255042944045e-07,
+      "normalized_rmse": 0.020617324858903885,
+      "relative_l2": 0.020617326721549034,
+      "max_abs_error": 7.343292236328125e-05,
+      "cosine_similarity": 0.9997875690460205,
+      "sqnr_db": 33.715354919433594,
+      "reference_abs_max": 0.0009765625,
+      "actual_abs_max": 0.0009765625
+    },
+    "backward_activation_grad": {
+      "mae": 2.2551116671820637e-06,
+      "rmse": 2.9923589863756206e-06,
+      "normalized_rmse": 0.09750039130449295,
+      "relative_l2": 0.09750039130449295,
+      "max_abs_error": 2.193450927734375e-05,
+      "cosine_similarity": 0.995248556137085,
+      "sqnr_db": 20.219871520996094,
+      "reference_abs_max": 0.00015926361083984375,
+      "actual_abs_max": 0.0001583099365234375
+    },
+    "backward_weight_grad": {
+      "mae": 9.78748794295825e-05,
+      "rmse": 0.00013548678543884307,
+      "normalized_rmse": 0.0974595919251442,
+      "relative_l2": 0.0974595919251442,
+      "max_abs_error": 0.0010986328125,
+      "cosine_similarity": 0.9952529072761536,
+      "sqnr_db": 20.223506927490234,
+      "reference_abs_max": 0.00994873046875,
+      "actual_abs_max": 0.01043701171875
+    }
+  }
+}

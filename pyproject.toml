@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "nvfp4-qdq"
+name = "nvfp4_qdq"
 version = "0.1.0"
 description = "A100-compatible PyTorch simulation of 1x16 NVFP4 quantize-dequantize with STE"
 readme = "README.md"

@@ -1,6 +1,6 @@
-# nvfp4-qdq
+# nvfp4_qdq
 
-`nvfp4-qdq` 是一套使用普通 PyTorch 运算实现的 NVFP4 1×16
+`nvfp4_qdq` 是一套使用普通 PyTorch 运算实现的 NVFP4 1×16
 Quantize-Dequantize（QDQ）模拟。它可以在 A100 上运行，用于训练和精度实验，
 但不会打包 FP4 数据，也不会带来原生 FP4 GEMM 加速。
 

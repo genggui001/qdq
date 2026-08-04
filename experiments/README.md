@@ -1,6 +1,6 @@
 # 实验代码
 
-这里的脚本用于验证 `nvfp4-qdq` 的数值精度，不属于 pip 包的公共 API。
+这里的脚本用于验证 `nvfp4_qdq` 的数值精度，不属于 pip 包的公共 API。
 请先在项目根目录安装 editable package：
 
 ```bash

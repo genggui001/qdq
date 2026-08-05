@@ -74,13 +74,22 @@ def test_fp8_e4m3_qdq_requires_bfloat16_cuda_input():
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is unavailable")
 @pytest.mark.parametrize("scale_value", [0.01, 1.0])
-def test_fp8_e4m3_qdq_matches_reference_conversion_bitwise(scale_value):
+@pytest.mark.parametrize("scale_shape", [(), (1,)])
+def test_fp8_e4m3_qdq_matches_reference_conversion_bitwise(
+    scale_value,
+    scale_shape,
+):
     device = torch.device("cuda")
     torch.manual_seed(1234)
     x = torch.randn(257, device=device, dtype=torch.bfloat16) * 16
     x[0] = 1000
     x[1] = -1000
-    scale = torch.tensor(scale_value, device=device, dtype=torch.float32)
+    scale = torch.full(
+        scale_shape,
+        scale_value,
+        device=device,
+        dtype=torch.float32,
+    )
 
     scaled = x.float() / scale
     expected_quantized = scaled.clamp(

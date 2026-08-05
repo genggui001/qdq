@@ -79,9 +79,11 @@ x_dynamic_qdq = fake_fp8_e4m3_quantization_ste(x)
 饱和到 `[-448, 448]` 后转换为 `torch.float8_e4m3fn`，再以 FP32 执行
 `fp8 * scale` 并转回 BF16。输入必须是 CUDA BF16 Tensor，`scale` 必须是正的
 单元素 FP32 Tensor。`scale=None` 时，按照参考脚本计算
-`scale = x.float().abs().amax() / 448`，并将 scale 的下限限制为 FP32 的
+`scale = x.abs().amax().float() / 448`，并将 scale 的下限限制为 FP32 的
 最小 normal 正数，以正确处理全零输入。backward 使用 identity STE，并保留
-输入上的 `main_grad` 属性。
+输入上的 `main_grad` 属性。量化除法会将单元素 scale 视为形状 `[1]` 的 FP32
+Tensor，使 BF16 输入直接提升为 FP32 结果，避免为整个输入单独生成
+`x.float()` 中间 Tensor。
 
 也可以从顶层导入：
 

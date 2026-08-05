@@ -13,7 +13,7 @@ FP8_E4M3_MAX = torch.finfo(FP8_E4M3_DTYPE).max
 
 def _absmax_scale(x: torch.Tensor) -> torch.Tensor:
     """Return the vLLM per-tensor scale convention: amax / 448."""
-    scale = x.float().abs().amax() / FP8_E4M3_MAX
+    scale = x.abs().amax().float() / FP8_E4M3_MAX
     return scale.clamp_min(torch.finfo(torch.float32).tiny)
 
 
@@ -31,7 +31,10 @@ def _quantize_bfloat16_to_fp8_e4m3(
     if scale.item() <= 0:
         raise ValueError("scale must be positive")
 
-    scaled = x.float() / scale
+    # A length-one FP32 tensor participates in regular tensor promotion, so
+    # the division directly produces FP32 without materializing x.float().
+    compute_scale = scale.reshape(1)
+    scaled = x / compute_scale
     scaled = scaled.clamp(min=-FP8_E4M3_MAX, max=FP8_E4M3_MAX)
     return scaled.to(FP8_E4M3_DTYPE)
 

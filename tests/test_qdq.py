@@ -251,6 +251,59 @@ def test_int4_qdq_requires_divisible_last_dimension():
         fake_int4_quantization_ste(torch.randn(2, 17), group_size=8)
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is unavailable")
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@pytest.mark.parametrize("group_size", [16, 96, 128])
+def test_fused_int4_qdq_matches_provided_algorithm_bitwise(dtype, group_size):
+    torch.manual_seed(1234)
+    x = torch.randn(256, 3072, device="cuda", dtype=dtype)
+    expected = _provided_int4_qdq_reference(x, group_size)
+    actual = fake_int4_quantization_ste(x, group_size)
+    assert torch.equal(actual.view(torch.uint8), expected.view(torch.uint8))
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is unavailable")
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_fused_int4_qdq_preserves_special_value_raw_bits(dtype):
+    finite_values = torch.tensor(
+        [
+            0.0,
+            -0.0,
+            0.25,
+            -0.25,
+            0.75,
+            -0.75,
+            1.25,
+            -1.25,
+            2.5,
+            -2.5,
+            3.5,
+            -3.5,
+            7.5,
+            -7.5,
+            1.0,
+            -1.0,
+        ],
+        device="cuda",
+        dtype=dtype,
+    )
+    nonfinite_values = torch.tensor(
+        [
+            float("inf"),
+            float("-inf"),
+            float("nan"),
+            *([1.0] * 13),
+        ],
+        device="cuda",
+        dtype=dtype,
+    )
+    values = torch.cat((finite_values, nonfinite_values))
+    x = values.repeat(2048).reshape(32, 2048).contiguous()
+    expected = _provided_int4_qdq_reference(x, group_size=16)
+    actual = fake_int4_quantization_ste(x, group_size=16)
+    assert torch.equal(actual.view(torch.uint8), expected.view(torch.uint8))
+
+
 def test_fp4_e2m1_ties_to_even():
     x = torch.tensor([0.25, 0.75, 1.25, 1.75, 2.5, 3.5, 5.0, 5.01])
     expected = torch.tensor([0.0, 1.0, 1.0, 2.0, 2.0, 4.0, 4.0, 6.0])

@@ -107,6 +107,26 @@ x_qdq = fake_int4_quantization_ste(x, group_size=128)
 属性。当前要求输入为二维 Tensor、最后一维能被 `group_size` 整除，暂不支持
 `tokens_per_expert`。
 
+连续 CUDA BF16/FP16 Tensor 会自动使用融合 Triton kernel，在同一个 kernel
+中完成 group amax、scale、ties-to-even round、clamp 和反量化。FP32、CPU、
+非连续输入、过大的 group 或未安装 Triton 时自动回退到原始 PyTorch 实现。
+融合路径显式保留 scale、归一化和输出在 BF16/FP16 上的舍入点，包括 NaN/Inf、
+signed zero 和舍入边界在内均与原算法 raw bit 一致。
+
+A100-SXM4-80GB、BF16 `[65536, 2048]` 实测：
+
+| group size | PyTorch eager | 融合 QDQ | 加速比 |
+|---:|---:|---:|---:|
+| 16 | 4.535603 ms | 0.316826 ms | 14.316× |
+| 128 | 2.986598 ms | 0.315392 ms | 9.469× |
+
+复现命令：
+
+```bash
+PYTHONPATH=src python experiments/benchmark_int4_qdq.py \
+  --rows 65536 --hidden 2048 --group-size 128
+```
+
 也可以从顶层便捷导入：
 
 ```python

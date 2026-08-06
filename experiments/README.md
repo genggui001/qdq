@@ -49,6 +49,15 @@ python experiments/compare_kv_cache_fp8.py --device cuda:0
 
 `qdq.fp8_e4m3` 的量化阶段采用该脚本中相同的 scaled saturating conversion。
 
+## INT4 QDQ 融合性能
+
+融合 INT4 kernel 与原始 PyTorch 算法的逐位验证和性能对比：
+
+```bash
+PYTHONPATH=src python experiments/benchmark_int4_qdq.py \
+  --rows 65536 --hidden 2048 --group-size 128
+```
+
 ## RTX 5090 原生 NVFP4-A4 对比
 
 安装和运行方法见

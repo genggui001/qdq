@@ -6,6 +6,7 @@ import torch
 import qdq
 import qdq.fp8_e4m3
 import qdq.int4
+import qdq.mxfp4
 import qdq.nvfp4
 from experiments.compare_bf16_nvfp4_linear import (
     compare_linear,
@@ -16,9 +17,16 @@ from qdq.fp8_e4m3._core import (
     FP8_E4M3_DTYPE as TORCH_FP8_E4M3_DTYPE,
     FP8_E4M3_MAX as TORCH_FP8_E4M3_MAX,
     _absmax_scale,
+    _per_token_fp8_e4m3_quantize,
     _quantize_bfloat16_to_fp8_e4m3,
 )
 from qdq.int4 import fake_int4_quantization_ste
+from qdq.mxfp4 import fake_mxfp4_quantization_ste
+from qdq.mxfp4._core import (
+    _dequant_mxfp4_reference,
+    _mxfp4_quantize_reference,
+    mxfp4_quantize,
+)
 from qdq.nvfp4 import fake_nvfp4_quantization_ste
 from qdq.nvfp4._core import (
     FP8_E4M3_MIN_SUBNORMAL,
@@ -39,13 +47,16 @@ def test_public_api_exports_generic_ste():
     assert qdq.__all__ == [
         "fp8_e4m3",
         "int4",
+        "mxfp4",
         "nvfp4",
         "fake_fp8_e4m3_quantization_ste",
         "fake_int4_quantization_ste",
+        "fake_mxfp4_quantization_ste",
         "fake_nvfp4_quantization_ste",
     ]
     assert qdq.fp8_e4m3.__all__ == ["fake_fp8_e4m3_quantization_ste"]
     assert qdq.int4.__all__ == ["fake_int4_quantization_ste"]
+    assert qdq.mxfp4.__all__ == ["fake_mxfp4_quantization_ste"]
     assert qdq.nvfp4.__all__ == ["fake_nvfp4_quantization_ste"]
     assert (
         qdq.fake_fp8_e4m3_quantization_ste
@@ -57,8 +68,197 @@ def test_public_api_exports_generic_ste():
     )
     assert qdq.fake_int4_quantization_ste is fake_int4_quantization_ste
     assert qdq.int4.fake_int4_quantization_ste is fake_int4_quantization_ste
+    assert qdq.fake_mxfp4_quantization_ste is fake_mxfp4_quantization_ste
+    assert qdq.mxfp4.fake_mxfp4_quantization_ste is fake_mxfp4_quantization_ste
     assert qdq.fake_nvfp4_quantization_ste is fake_nvfp4_quantization_ste
     assert qdq.nvfp4.fake_nvfp4_quantization_ste is fake_nvfp4_quantization_ste
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_mxfp4_reference_exact_codebook_and_packing(dtype):
+    positive = torch.tensor(
+        [0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0],
+        dtype=dtype,
+    )
+    negative = -positive
+    x = torch.cat((positive, negative)).repeat(2).reshape(1, 32)
+
+    packed, scale = _mxfp4_quantize_reference(x)
+    expected_packed = torch.tensor(
+        [0x10, 0x32, 0x54, 0x76, 0x98, 0xBA, 0xDC, 0xFE] * 2,
+        dtype=torch.uint8,
+    ).reshape(1, 16)
+    expected_scale = torch.tensor([[127]], dtype=torch.uint8)
+    assert torch.equal(packed, expected_packed)
+    assert torch.equal(scale, expected_scale)
+
+    dequantized = _dequant_mxfp4_reference(packed, scale, dtype)
+    assert torch.equal(dequantized.view(torch.uint8), x.view(torch.uint8))
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_mxfp4_reference_padding_shape_dtype_and_zero(dtype):
+    x = torch.zeros(2, 3, 34, dtype=dtype)
+    packed, scale = _mxfp4_quantize_reference(x)
+    assert packed.shape == (2, 3, 17)
+    assert packed.dtype == torch.uint8
+    assert scale.shape == (2, 3, 2)
+    assert scale.dtype == torch.uint8
+    assert torch.equal(scale, torch.zeros_like(scale))
+
+    output = _dequant_mxfp4_reference(packed, scale, dtype)
+    assert output.shape == x.shape
+    assert output.dtype == dtype
+    assert torch.equal(output.view(torch.uint8), x.view(torch.uint8))
+
+
+def test_mxfp4_validates_dtype_and_packed_dimension():
+    with pytest.raises(TypeError, match="bfloat16 or float16"):
+        fake_mxfp4_quantization_ste(torch.randn(2, 32))
+    with pytest.raises(ValueError, match="divisible by 2"):
+        fake_mxfp4_quantization_ste(torch.randn(2, 33, dtype=torch.bfloat16))
+
+
+def test_mxfp4_ste_has_identity_gradient_and_preserves_main_grad():
+    x = torch.randn(4, 64, dtype=torch.bfloat16, requires_grad=True)
+    upstream = torch.randn_like(x)
+    main_grad = torch.randn_like(x)
+    x.main_grad = main_grad
+    output = fake_mxfp4_quantization_ste(x)
+    assert output.main_grad is main_grad
+    output.backward(upstream)
+    assert torch.equal(x.grad.view(torch.uint8), upstream.view(torch.uint8))
+
+
+def test_mxfp4_nvfp4_compatible_arguments_preserve_numerics():
+    torch.manual_seed(2026)
+    x = torch.randn(6, 64, dtype=torch.bfloat16)
+    baseline = fake_mxfp4_quantization_ste(x)
+    global_amax = fake_mxfp4_quantization_ste(
+        x,
+        group_size=32,
+        global_amax=20.0,
+    )
+    input_scale = fake_mxfp4_quantization_ste(
+        x,
+        input_global_scale=131.0,
+    )
+    per_expert = fake_mxfp4_quantization_ste(
+        x,
+        tokens_per_expert=[2, 0, 3, 1],
+    )
+    assert torch.equal(global_amax.view(torch.uint8), baseline.view(torch.uint8))
+    assert torch.equal(input_scale.view(torch.uint8), baseline.view(torch.uint8))
+    assert torch.equal(per_expert.view(torch.uint8), baseline.view(torch.uint8))
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@pytest.mark.parametrize("group_size", [32, 128])
+def test_mxfp4_tokens_per_expert_matches_explicit_split_cat(dtype, group_size):
+    torch.manual_seed(2026)
+    x = torch.randn(37, 256, dtype=dtype)
+    counts = [0, 1, 7, 0, 19, 2, 0, 8]
+
+    chunks = torch.split(x, counts, dim=0)
+    expected = torch.cat(
+        [
+            fake_mxfp4_quantization_ste(chunk, group_size=group_size)
+            if chunk.numel()
+            else chunk
+            for chunk in chunks
+        ],
+        dim=0,
+    )
+    actual_list = fake_mxfp4_quantization_ste(
+        x,
+        group_size=group_size,
+        tokens_per_expert=counts,
+    )
+    actual_tensor = fake_mxfp4_quantization_ste(
+        x,
+        group_size=group_size,
+        tokens_per_expert=torch.tensor(counts, dtype=torch.int64),
+    )
+
+    assert torch.equal(actual_list.view(torch.uint8), expected.view(torch.uint8))
+    assert torch.equal(actual_tensor.view(torch.uint8), expected.view(torch.uint8))
+
+
+@pytest.mark.parametrize("group_size", [32, 128])
+def test_mxfp4_tokens_per_expert_ste_gradient_is_identity(group_size):
+    x = torch.randn(13, 256, dtype=torch.bfloat16, requires_grad=True)
+    upstream = torch.randn_like(x)
+    output = fake_mxfp4_quantization_ste(
+        x,
+        group_size=group_size,
+        tokens_per_expert=[0, 1, 0, 5, 7],
+    )
+    output.backward(upstream)
+    assert torch.equal(x.grad.view(torch.uint8), upstream.view(torch.uint8))
+
+
+def test_mxfp4_compatible_argument_validation():
+    x = torch.randn(6, 64, dtype=torch.bfloat16)
+    with pytest.raises(ValueError, match="positive even integer"):
+        fake_mxfp4_quantization_ste(x, group_size=15)
+    with pytest.raises(ValueError, match="Specify only one"):
+        fake_mxfp4_quantization_ste(
+            x,
+            global_amax=20.0,
+            input_global_scale=131.0,
+        )
+    with pytest.raises(ValueError, match="input_global_scale"):
+        fake_mxfp4_quantization_ste(x, input_global_scale=0.0)
+    with pytest.raises(ValueError, match=r"sum\(tokens_per_expert\)"):
+        fake_mxfp4_quantization_ste(x, tokens_per_expert=[2, 3])
+    with pytest.raises(TypeError, match="must contain integers"):
+        fake_mxfp4_quantization_ste(x, tokens_per_expert=[2.5, 3.5])
+    with pytest.raises(ValueError, match="must be nonnegative"):
+        fake_mxfp4_quantization_ste(x, tokens_per_expert=[2, -1, 5])
+    with pytest.raises(ValueError, match="2D"):
+        fake_mxfp4_quantization_ste(
+            torch.randn(2, 3, 64, dtype=torch.bfloat16),
+            tokens_per_expert=[2],
+        )
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@pytest.mark.parametrize("group_size", [16, 32, 48, 128])
+def test_mxfp4_configurable_group_size_matches_reference(dtype, group_size):
+    torch.manual_seed(2026)
+    x = torch.randn(5, 256, dtype=dtype)
+    packed, scale = _mxfp4_quantize_reference(x, group_size)
+    expected = _dequant_mxfp4_reference(packed, scale, dtype, group_size)
+    actual = fake_mxfp4_quantization_ste(x, group_size=group_size)
+    assert scale.shape == (5, (256 + group_size - 1) // group_size)
+    assert torch.equal(actual.view(torch.uint8), expected.view(torch.uint8))
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is unavailable")
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@pytest.mark.parametrize(
+    ("last_dim", "group_size"),
+    [(32, 32), (34, 32), (96, 32), (194, 48), (256, 128)],
+)
+def test_mxfp4_triton_matches_reference_raw_bits(dtype, last_dim, group_size):
+    torch.manual_seed(2026)
+    x = torch.randn(257, last_dim, device="cuda", dtype=dtype)
+    expected_packed, expected_scale = _mxfp4_quantize_reference(x, group_size)
+    packed, scale = mxfp4_quantize(x, group_size)
+    assert torch.equal(packed, expected_packed)
+    assert torch.equal(scale, expected_scale)
+
+    expected_qdq = _dequant_mxfp4_reference(
+        expected_packed,
+        expected_scale,
+        dtype,
+        group_size,
+    )
+    actual_qdq = fake_mxfp4_quantization_ste(x, group_size=group_size)
+    assert torch.equal(
+        actual_qdq.view(torch.uint8),
+        expected_qdq.view(torch.uint8),
+    )
 
 
 def test_fp8_e4m3_qdq_requires_bfloat16_cuda_input():
@@ -169,6 +369,113 @@ def test_fp8_e4m3_ste_has_identity_gradient_and_preserves_main_grad():
     assert output.dtype == x.dtype
     assert output.main_grad is main_grad
     output.backward(upstream)
+    assert torch.equal(x.grad.view(torch.uint8), upstream.view(torch.uint8))
+
+
+def test_per_token_fp8_e4m3_validates_input_and_scale():
+    with pytest.raises(ValueError, match=r"shape \(2, 1\)"):
+        fake_fp8_e4m3_quantization_ste(
+            torch.randn(2, 16, dtype=torch.bfloat16),
+            torch.ones(2, dtype=torch.float32),
+            per_token=True,
+        )
+    with pytest.raises(ValueError, match="dtype float32"):
+        fake_fp8_e4m3_quantization_ste(
+            torch.randn(2, 16, dtype=torch.bfloat16),
+            torch.ones(2, 1, dtype=torch.bfloat16),
+            per_token=True,
+        )
+    with pytest.raises(TypeError, match="bfloat16 or float16"):
+        fake_fp8_e4m3_quantization_ste(
+            torch.randn(2, 16),
+            per_token=True,
+        )
+    with pytest.raises(ValueError, match="requires CUDA"):
+        fake_fp8_e4m3_quantization_ste(
+            torch.randn(2, 16, dtype=torch.bfloat16),
+            per_token=True,
+        )
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is unavailable")
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_per_token_fp8_e4m3_quantize_and_qdq_match_reference(dtype):
+    torch.manual_seed(2026)
+    x = torch.randn(37, 128, device="cuda", dtype=dtype) * 8
+    x[0].zero_()
+
+    expected_scales = (
+        x.abs().amax(dim=1, keepdim=True).float() / TORCH_FP8_E4M3_MAX
+    ).clamp_min(torch.finfo(torch.float32).tiny)
+    expected_quantized = (x.float() / expected_scales).clamp(
+        min=-TORCH_FP8_E4M3_MAX,
+        max=TORCH_FP8_E4M3_MAX,
+    ).to(TORCH_FP8_E4M3_DTYPE)
+
+    quantized, scales = _per_token_fp8_e4m3_quantize(x)
+    assert quantized.shape == x.shape
+    assert quantized.dtype == TORCH_FP8_E4M3_DTYPE
+    assert scales.shape == (x.shape[0], 1)
+    assert scales.dtype == torch.float32
+    assert torch.equal(
+        quantized.view(torch.uint8),
+        expected_quantized.view(torch.uint8),
+    )
+    assert torch.equal(scales, expected_scales)
+
+    expected_qdq = (expected_quantized.float() * expected_scales).to(dtype)
+    actual_qdq = fake_fp8_e4m3_quantization_ste(x, per_token=True)
+    assert actual_qdq.shape == x.shape
+    assert actual_qdq.dtype == dtype
+    assert torch.equal(
+        actual_qdq.view(torch.uint8),
+        expected_qdq.view(torch.uint8),
+    )
+
+    fixed_scales = torch.rand(
+        x.shape[0],
+        1,
+        device=x.device,
+        dtype=torch.float32,
+    ).clamp_min(0.01)
+    fixed_expected_quantized = (x.float() / fixed_scales).clamp(
+        min=-TORCH_FP8_E4M3_MAX,
+        max=TORCH_FP8_E4M3_MAX,
+    ).to(TORCH_FP8_E4M3_DTYPE)
+    fixed_quantized, returned_scales = _per_token_fp8_e4m3_quantize(
+        x,
+        fixed_scales,
+    )
+    assert returned_scales is fixed_scales
+    assert torch.equal(
+        fixed_quantized.view(torch.uint8),
+        fixed_expected_quantized.view(torch.uint8),
+    )
+    fixed_expected_qdq = (
+        fixed_expected_quantized.float() * fixed_scales
+    ).to(dtype)
+    fixed_actual_qdq = fake_fp8_e4m3_quantization_ste(
+        x,
+        fixed_scales,
+        per_token=True,
+    )
+    assert torch.equal(
+        fixed_actual_qdq.view(torch.uint8),
+        fixed_expected_qdq.view(torch.uint8),
+    )
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is unavailable")
+def test_per_token_fp8_e4m3_ste_has_identity_gradient():
+    x = torch.randn(
+        32,
+        128,
+        device="cuda",
+        dtype=torch.bfloat16,
+        requires_grad=True,
+    )
+    upstream = torch.randn_like(x)
+    fake_fp8_e4m3_quantization_ste(x, per_token=True).backward(upstream)
     assert torch.equal(x.grad.view(torch.uint8), upstream.view(torch.uint8))
 
 

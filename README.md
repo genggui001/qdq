@@ -1,8 +1,9 @@
 # qdq
 
 `qdq` 是一个可扩展的 PyTorch Quantize-Dequantize 模拟库，用于训练、精度
-分析和硬件算子对比。目前包含 scaled FP8 E4M3、NVFP4 1×16 和 group-wise
-INT4 QDQ；以后可以在独立子包中加入其他格式，而不需要改变已有实现和接口。
+分析和硬件算子对比。目前包含 scaled FP8 E4M3、OCP MXFP4、NVFP4 1×16 和
+group-wise INT4 QDQ；以后可以在独立子包中加入其他格式，而不需要改变已有实现
+和接口。
 
 NVFP4 的推荐导入方式：
 
@@ -29,6 +30,10 @@ src/
 │   ├── int4/
 │   │   ├── __init__.py
 │   │   └── _core.py
+│   ├── mxfp4/
+│   │   ├── __init__.py
+│   │   ├── _core.py
+│   │   └── _triton.py
 │   └── nvfp4/
 │       ├── __init__.py
 │       ├── _core.py
@@ -73,6 +78,16 @@ x_fixed_qdq = fake_fp8_e4m3_quantization_ste(x, scale)
 
 # scale=None 或省略 scale：按当前 Tensor 的 amax 动态计算 scale。
 x_dynamic_qdq = fake_fp8_e4m3_quantization_ste(x)
+
+# [T, K] 输入：每个 token 独立计算一个动态 scale。
+x_per_token_qdq = fake_fp8_e4m3_quantization_ste(x, per_token=True)
+
+# 也可以传入已有的 per-token FP32 scale，形状必须是 [T, 1]。
+x_per_token_fixed_qdq = fake_fp8_e4m3_quantization_ste(
+    x,
+    per_token_scale,
+    per_token=True,
+)
 ```
 
 该实现参考 `experiments/compare_kv_cache_fp8.py`：先以 FP32 计算 `x / scale`，
@@ -84,6 +99,20 @@ x_dynamic_qdq = fake_fp8_e4m3_quantization_ste(x)
 输入上的 `main_grad` 属性。量化除法会将单元素 scale 视为形状 `[1]` 的 FP32
 Tensor，使 BF16 输入直接提升为 FP32 结果，避免为整个输入单独生成
 `x.float()` 中间 Tensor。
+
+`per_token=True` 要求 CUDA BF16/FP16 二维输入 `[T, K]`。不传 `scale` 时动态
+按行计算；传入时要求 `scale` 是同设备的 FP32 Tensor，形状严格为 `[T,1]`。
+内部生成 `Q: float8_e4m3fn[T,K]` 和 `S: float32[T,1]`：
+
+```python
+S = X.abs().amax(dim=1, keepdim=True).float() / 448
+Q = FP8_E4M3FN(X / S)
+X_qdq = (Q.float() * S).to(X.dtype)
+```
+
+全零 token 的 scale 使用 FP32 最小 normal 正数，QDQ 输出仍为全零。公开函数
+保持原有 fake-quant/STE 契约，只返回 `X_qdq`；`Q` 和 `S` 是 forward 内部的
+量化表示。
 
 也可以从顶层导入：
 
@@ -131,6 +160,61 @@ PYTHONPATH=src python experiments/benchmark_int4_qdq.py \
 
 ```python
 from qdq import fake_int4_quantization_ste
+```
+
+### MXFP4
+
+```python
+from qdq.mxfp4 import fake_mxfp4_quantization_ste
+
+x_qdq = fake_mxfp4_quantization_ste(x)
+
+# 扩展 block size；每 128 个值共享一个 E8M0 scale。
+x_qdq_g128 = fake_mxfp4_quantization_ste(x, group_size=128)
+```
+
+实现与 vLLM `mxfp4_quantize` 的 OCP MXFP4 格式对齐：最后一维每 32 个值共享
+一个 E8M0 `uint8` scale，E2M1 使用 RNE 舍入，两个 FP4 code 打包为一个
+`uint8`。forward 内部执行量化和反量化，返回与输入相同 shape/dtype 的 QDQ
+Tensor；backward 使用 identity STE。输入支持 BF16/FP16，最后一维必须为偶数；
+最后一个不足当前 `group_size` 的 block 按相同规则补零计算和存储。
+
+连续 CUDA 输入的 fake-QDQ 使用单个融合 Triton kernel，在寄存器中完成 E8M0
+scale、E2M1 RNE 和反量化，不物化 packed FP4/scale 临时 Tensor。独立的 packed
+quantize/dequantize 路径仍保留用于格式验证和与 vLLM 对齐。
+
+`group_size=32` 与 vLLM/OCP MXFP4 严格对齐。库也支持其他正偶数 group size，
+例如 `128`：E8M0 scale 舍入、E2M1 RNE 和 packed layout 均保持不变，只把每个
+scale 覆盖的范围改为 128。该模式是工程扩展，并非当前 vLLM 标准接口。
+
+为了让使用统一 fake-quant 调用点的训练代码无需分支，接口也接受 NVFP4 风格
+参数：
+
+```python
+x_qdq = fake_mxfp4_quantization_ste(
+    x,
+    group_size=32,
+    global_amax=global_amax,
+    # 或 input_global_scale=input_global_scale,
+    tokens_per_expert=tokens_per_expert,
+)
+```
+
+需要注意，OCP/vLLM MXFP4 本身使用 group-32 E8M0 block scale，没有 tensor-wide
+global scale。因此 `global_amax` 与 `input_global_scale` 会互斥校验，但为了
+保持 MXFP4 的 block-scale 数值语义，不参与计算。
+`tokens_per_expert` 无需执行 split/cat：MXFP4 已经逐行、逐 block 独立量化，
+整块计算与逐 expert 计算逐位等价。Python sequence 和 CPU Tensor 会完整校验；
+CUDA Tensor 为避免 host 同步只校验 shape/dtype，其非负性和总和由调用方保证。
+
+使用指定 k3 环境与 vLLM 直接对比：
+
+```bash
+LD_LIBRARY_PATH=/mnt/nas/home/genggui/miniconda3/envs/k3/lib \
+PYTHONPATH=src \
+/mnt/nas/home/genggui/miniconda3/envs/k3/bin/python \
+  experiments/compare_mxfp4_vllm.py \
+  --rows 1024 --hidden 2048 --dtype bfloat16
 ```
 
 ### NVFP4

@@ -49,6 +49,40 @@ python experiments/compare_kv_cache_fp8.py --device cuda:0
 
 `qdq.fp8_e4m3` 的量化阶段采用该脚本中相同的 scaled saturating conversion。
 
+## MXFP4 与 vLLM 对齐
+
+```bash
+LD_LIBRARY_PATH=/mnt/nas/home/genggui/miniconda3/envs/k3/lib \
+PYTHONPATH=src \
+/mnt/nas/home/genggui/miniconda3/envs/k3/bin/python \
+  experiments/compare_mxfp4_vllm.py \
+  --rows 1024 --hidden 2048 --dtype bfloat16
+```
+
+脚本逐 byte 对比 packed E2M1、E8M0 scale 和 fake STE forward。如果 k3 环境
+安装了 `amd-quark`，还会直接调用 vLLM `_dequant_mxfp4` 对比反量化输出；未安装
+时会明确跳过该项。
+
+MXFP4 `tokens_per_expert` 的逐 expert 数值对齐和性能对比：
+
+```bash
+PYTHONPATH=src python experiments/benchmark_mxfp4_per_expert.py \
+  --tokens 65536 --hidden 2048 --experts 256 --group-size 128
+```
+
+脚本使用包含空 expert 的非均匀路由，逐 bit 对比单次整块调用与显式
+`split/QDQ/cat`，同时验证 identity STE 梯度。
+
+MXFP4 与 NVFP4 的普通动态 QDQ、MoE per-expert QDQ 性能对比（输出 Markdown）：
+
+```bash
+PYTHONPATH=src python experiments/benchmark_mxfp4_vs_nvfp4.py \
+  --tokens 65536 --hidden 2048 --experts 256
+```
+
+A100 实测结果见
+[`results/mxfp4_tokens_per_expert_a100.md`](results/mxfp4_tokens_per_expert_a100.md)。
+
 ## INT4 QDQ 融合性能
 
 融合 INT4 kernel 与原始 PyTorch 算法的逐位验证和性能对比：

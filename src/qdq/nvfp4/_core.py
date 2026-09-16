@@ -18,9 +18,11 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from functools import lru_cache
-from typing import Any
+from typing import Any, Literal, overload
 
 import torch
+
+from .._result import QDQResult, attach_identity_ste
 
 
 FP4_E2M1_MIN = -6.0
@@ -38,13 +40,19 @@ _TRITON_DYNAMIC_MIN_NUMEL = 1 << 23
 try:
     from ._triton import (
         compiled_triton_dynamic_qdq,
+        compiled_triton_dynamic_qdq_with_params,
         compiled_triton_fixed_scale_qdq,
         compiled_triton_per_expert_dynamic_qdq,
+        compiled_triton_per_expert_dynamic_qdq_with_params,
+        triton_fixed_scale_qdq_with_params,
     )
 except (ImportError, AttributeError):
     compiled_triton_dynamic_qdq = None
+    compiled_triton_dynamic_qdq_with_params = None
     compiled_triton_fixed_scale_qdq = None
     compiled_triton_per_expert_dynamic_qdq = None
+    compiled_triton_per_expert_dynamic_qdq_with_params = None
+    triton_fixed_scale_qdq_with_params = None
 
 
 __all__ = [
@@ -190,6 +198,49 @@ def _nvfp4_qdq_core(
     return dequantized.flatten(-2).to(x.dtype)
 
 
+def _nvfp4_qdq_with_params_core(
+    x: torch.Tensor,
+    input_global_scale: torch.Tensor,
+    group_size: int,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Apply QDQ and retain numerical E2M1 Q plus E4M3 block scale."""
+    groups = x.unflatten(-1, (-1, group_size))
+    block_amax = torch.amax(torch.abs(groups), dim=-1).float()
+    block_scale = input_global_scale * (
+        block_amax * _FP4_MAX_RECIPROCAL
+    )
+    block_scale = _round_to_fp8_e4m3(block_scale)
+
+    scale_is_zero = block_scale == 0
+    safe_block_scale = torch.where(
+        scale_is_zero,
+        torch.ones_like(block_scale),
+        block_scale,
+    )
+    quant_multiplier = input_global_scale / safe_block_scale
+    quant_multiplier = torch.where(
+        scale_is_zero,
+        torch.zeros_like(quant_multiplier),
+        quant_multiplier,
+    )
+    normalized = torch.clamp(
+        groups.float() * quant_multiplier.unsqueeze(-1),
+        min=FP4_E2M1_MIN,
+        max=FP4_E2M1_MAX,
+    )
+    q_groups = _cast_to_fp4_e2m1(normalized).to(x.dtype)
+    dequant_scale = block_scale / input_global_scale
+    output = (
+        q_groups.float() * dequant_scale.unsqueeze(-1)
+    ).flatten(-2).to(x.dtype)
+    return output, q_groups.flatten(-2), block_scale
+
+
+_compiled_nvfp4_qdq_with_params_core = torch.compile(
+    _nvfp4_qdq_with_params_core
+)
+
+
 _compiled_nvfp4_qdq_core = torch.compile(_nvfp4_qdq_core)
 
 
@@ -260,6 +311,58 @@ def _nvfp4_per_expert_dynamic_qdq_core(
 
 _compiled_nvfp4_per_expert_dynamic_qdq_core = torch.compile(
     _nvfp4_per_expert_dynamic_qdq_core
+)
+
+
+def _nvfp4_per_expert_dynamic_qdq_with_params_core(
+    x: torch.Tensor,
+    tokens_per_expert: torch.Tensor,
+    group_size: int,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Return per-expert QDQ intermediates and expert global scales."""
+    expert_ends = torch.cumsum(tokens_per_expert, dim=0)
+    token_ids = torch.arange(
+        x.shape[0],
+        device=x.device,
+        dtype=expert_ends.dtype,
+    )
+    token_to_expert = torch.searchsorted(
+        expert_ends,
+        token_ids,
+        right=True,
+    )
+    token_amax = x.abs().amax(dim=-1).float()
+    expert_amax = torch.zeros(
+        tokens_per_expert.numel(),
+        dtype=torch.float32,
+        device=x.device,
+    )
+    expert_amax.scatter_reduce_(
+        0,
+        token_to_expert,
+        token_amax,
+        reduce="amax",
+        include_self=True,
+    )
+    expert_scale = _GLOBAL_SCALE_NUMERATOR / expert_amax.clamp_min(
+        torch.finfo(torch.float32).tiny
+    )
+    expert_scale = torch.where(
+        expert_amax > 0,
+        expert_scale,
+        torch.ones_like(expert_scale),
+    )
+    row_scale = expert_scale[token_to_expert].unsqueeze(-1)
+    output, q, block_scale = _nvfp4_qdq_with_params_core(
+        x,
+        row_scale,
+        group_size,
+    )
+    return output, q, block_scale, expert_scale
+
+
+_compiled_nvfp4_per_expert_dynamic_qdq_with_params_core = torch.compile(
+    _nvfp4_per_expert_dynamic_qdq_with_params_core
 )
 
 
@@ -357,6 +460,79 @@ def _run_fast_per_expert_dynamic_nvfp4_qdq_core(
         _compiled_nvfp4_per_expert_dynamic_qdq_core
         if x.is_cuda
         else _nvfp4_per_expert_dynamic_qdq_core
+    )
+    return core(x, tokens_per_expert, group_size)
+
+
+def _run_nvfp4_qdq_with_params(
+    x: torch.Tensor,
+    input_global_scale: torch.Tensor,
+    group_size: int,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Use the multi-output Triton kernel when its fast path applies."""
+    if _can_use_triton_qdq(
+        x,
+        group_size,
+        minimum_numel=_TRITON_FIXED_MIN_NUMEL,
+    ):
+        assert triton_fixed_scale_qdq_with_params is not None
+        return triton_fixed_scale_qdq_with_params(
+            x,
+            input_global_scale,
+        )
+    core = (
+        _compiled_nvfp4_qdq_with_params_core
+        if x.is_cuda
+        else _nvfp4_qdq_with_params_core
+    )
+    return core(x, input_global_scale, group_size)
+
+
+def _run_dynamic_nvfp4_qdq_with_params(
+    x: torch.Tensor,
+    group_size: int,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Measure tensor amax and return QDQ plus all scale metadata."""
+    if (
+        compiled_triton_dynamic_qdq_with_params is not None
+        and _can_use_triton_qdq(
+            x,
+            group_size,
+            minimum_numel=_TRITON_DYNAMIC_MIN_NUMEL,
+        )
+    ):
+        return compiled_triton_dynamic_qdq_with_params(x)
+    global_scale = calculate_input_global_scale(x).reshape(())
+    output, q, block_scale = _run_nvfp4_qdq_with_params(
+        x,
+        global_scale,
+        group_size,
+    )
+    return output, q, block_scale, global_scale.reshape(1)
+
+
+def _run_per_expert_dynamic_nvfp4_qdq_with_params(
+    x: torch.Tensor,
+    tokens_per_expert: torch.Tensor,
+    group_size: int,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Return QDQ metadata with one global scale per expert."""
+    if (
+        compiled_triton_per_expert_dynamic_qdq_with_params is not None
+        and _can_use_triton_qdq(
+            x,
+            group_size,
+            minimum_numel=_TRITON_FIXED_MIN_NUMEL,
+        )
+    ):
+        return compiled_triton_per_expert_dynamic_qdq_with_params(
+            x,
+            tokens_per_expert,
+        )
+    core = (
+        _compiled_nvfp4_per_expert_dynamic_qdq_with_params_core
+        if x.is_cuda
+        else _nvfp4_per_expert_dynamic_qdq_with_params_core
     )
     return core(x, tokens_per_expert, group_size)
 
@@ -569,10 +745,39 @@ def compiled_nvfp4_weight_qdq(
     return _compiled_nvfp4_dynamic_qdq_core(weight, group_size)
 
 
+@overload
 def fake_nvfp4_weight_quantization_ste(
     weight: torch.Tensor,
     group_size: int = NVFP4_BLOCK_SIZE,
-) -> torch.Tensor:
+    *,
+    return_qparams: Literal[False] = False,
+) -> torch.Tensor: ...
+
+
+@overload
+def fake_nvfp4_weight_quantization_ste(
+    weight: torch.Tensor,
+    group_size: int = NVFP4_BLOCK_SIZE,
+    *,
+    return_qparams: Literal[True],
+) -> QDQResult: ...
+
+
+@overload
+def fake_nvfp4_weight_quantization_ste(
+    weight: torch.Tensor,
+    group_size: int = NVFP4_BLOCK_SIZE,
+    *,
+    return_qparams: bool,
+) -> torch.Tensor | QDQResult: ...
+
+
+def fake_nvfp4_weight_quantization_ste(
+    weight: torch.Tensor,
+    group_size: int = NVFP4_BLOCK_SIZE,
+    *,
+    return_qparams: bool = False,
+) -> torch.Tensor | QDQResult:
     """Apply W QDQ in forward and pass ``dW`` through unchanged."""
     _validate_operand(
         weight,
@@ -580,7 +785,11 @@ def fake_nvfp4_weight_quantization_ste(
         group_size=group_size,
         require_2d=True,
     )
-    return fake_nvfp4_quantization_ste(weight, group_size)
+    return fake_nvfp4_quantization_ste(
+        weight,
+        group_size,
+        return_qparams=return_qparams,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -739,6 +948,7 @@ class _FakeNVFP4PerExpertDynamicQuantizationSTE(torch.autograd.Function):
         return grad_output, None, None
 
 
+@overload
 def fake_nvfp4_quantization_ste(
     x: torch.Tensor,
     group_size: int = NVFP4_BLOCK_SIZE,
@@ -746,7 +956,43 @@ def fake_nvfp4_quantization_ste(
     *,
     input_global_scale: torch.Tensor | float | None = None,
     tokens_per_expert: torch.Tensor | Sequence[int] | None = None,
-) -> torch.Tensor:
+    return_qparams: Literal[False] = False,
+) -> torch.Tensor: ...
+
+
+@overload
+def fake_nvfp4_quantization_ste(
+    x: torch.Tensor,
+    group_size: int = NVFP4_BLOCK_SIZE,
+    global_amax: torch.Tensor | float | None = None,
+    *,
+    input_global_scale: torch.Tensor | float | None = None,
+    tokens_per_expert: torch.Tensor | Sequence[int] | None = None,
+    return_qparams: Literal[True],
+) -> QDQResult: ...
+
+
+@overload
+def fake_nvfp4_quantization_ste(
+    x: torch.Tensor,
+    group_size: int = NVFP4_BLOCK_SIZE,
+    global_amax: torch.Tensor | float | None = None,
+    *,
+    input_global_scale: torch.Tensor | float | None = None,
+    tokens_per_expert: torch.Tensor | Sequence[int] | None = None,
+    return_qparams: bool,
+) -> torch.Tensor | QDQResult: ...
+
+
+def fake_nvfp4_quantization_ste(
+    x: torch.Tensor,
+    group_size: int = NVFP4_BLOCK_SIZE,
+    global_amax: torch.Tensor | float | None = None,
+    *,
+    input_global_scale: torch.Tensor | float | None = None,
+    tokens_per_expert: torch.Tensor | Sequence[int] | None = None,
+    return_qparams: bool = False,
+) -> torch.Tensor | QDQResult:
     """Generic NVFP4 QDQ + identity STE for either W or A.
 
     Scale selection is shared with activation QDQ:
@@ -760,6 +1006,11 @@ def fake_nvfp4_quantization_ste(
     This generic function accepts any nonempty floating tensor whose last
     dimension is divisible by ``group_size``. Use the W/A wrappers when their
     more explicit names or W's 2D shape validation are desirable.
+
+    ``return_qparams=True`` additionally returns numerical E2M1 ``q`` in the
+    input dtype/shape, numerical FP32 E4M3 block scale, and the FP32 global
+    encode scale. In per-expert mode, ``global_scale`` has one value per
+    expert; otherwise it contains one tensor-wide value.
     """
     _validate_operand(
         x,
@@ -767,6 +1018,55 @@ def fake_nvfp4_quantization_ste(
         group_size=group_size,
         require_2d=False,
     )
+    if return_qparams:
+        with torch.no_grad():
+            if tokens_per_expert is not None:
+                if x.ndim != 2:
+                    raise ValueError(
+                        "tokens_per_expert mode requires a 2D "
+                        "[tokens, hidden] tensor"
+                    )
+                if input_global_scale is not None or global_amax is not None:
+                    raise ValueError(
+                        "tokens_per_expert currently supports dynamic "
+                        "per-expert amax only; do not also specify a scale"
+                    )
+                expert_counts = _coerce_tokens_per_expert(
+                    tokens_per_expert,
+                    x=x,
+                )
+                dequantized, quantized, scale, resolved_global_scale = (
+                    _run_per_expert_dynamic_nvfp4_qdq_with_params(
+                        x,
+                        expert_counts,
+                        group_size,
+                    )
+                )
+            elif input_global_scale is None and global_amax is None:
+                dequantized, quantized, scale, resolved_global_scale = (
+                    _run_dynamic_nvfp4_qdq_with_params(x, group_size)
+                )
+            else:
+                resolved_global_scale = _resolve_activation_input_global_scale(
+                    x,
+                    input_global_scale=input_global_scale,
+                    global_amax=global_amax,
+                ).reshape(1)
+                dequantized, quantized, scale = _run_nvfp4_qdq_with_params(
+                    x,
+                    resolved_global_scale.reshape(()),
+                    group_size,
+                )
+        output = attach_identity_ste(x, dequantized)
+        if hasattr(x, "main_grad"):
+            output.main_grad = x.main_grad
+        return QDQResult(
+            output=output,
+            q=quantized.detach(),
+            scale=scale.detach(),
+            global_scale=resolved_global_scale.detach(),
+        )
+
     if tokens_per_expert is not None:
         if x.ndim != 2:
             raise ValueError(
@@ -810,13 +1110,47 @@ def fake_nvfp4_quantization_ste(
     return output
 
 
+@overload
 def fake_nvfp4_activation_quantization_ste(
     activation: torch.Tensor,
     group_size: int = NVFP4_BLOCK_SIZE,
     global_amax: torch.Tensor | float | None = None,
     *,
     input_global_scale: torch.Tensor | float | None = None,
-) -> torch.Tensor:
+    return_qparams: Literal[False] = False,
+) -> torch.Tensor: ...
+
+
+@overload
+def fake_nvfp4_activation_quantization_ste(
+    activation: torch.Tensor,
+    group_size: int = NVFP4_BLOCK_SIZE,
+    global_amax: torch.Tensor | float | None = None,
+    *,
+    input_global_scale: torch.Tensor | float | None = None,
+    return_qparams: Literal[True],
+) -> QDQResult: ...
+
+
+@overload
+def fake_nvfp4_activation_quantization_ste(
+    activation: torch.Tensor,
+    group_size: int = NVFP4_BLOCK_SIZE,
+    global_amax: torch.Tensor | float | None = None,
+    *,
+    input_global_scale: torch.Tensor | float | None = None,
+    return_qparams: bool,
+) -> torch.Tensor | QDQResult: ...
+
+
+def fake_nvfp4_activation_quantization_ste(
+    activation: torch.Tensor,
+    group_size: int = NVFP4_BLOCK_SIZE,
+    global_amax: torch.Tensor | float | None = None,
+    *,
+    input_global_scale: torch.Tensor | float | None = None,
+    return_qparams: bool = False,
+) -> torch.Tensor | QDQResult:
     """Apply A QDQ in forward and pass ``dA`` through unchanged."""
     _validate_operand(
         activation,
@@ -829,4 +1163,5 @@ def fake_nvfp4_activation_quantization_ste(
         group_size,
         global_amax,
         input_global_scale=input_global_scale,
+        return_qparams=return_qparams,
     )

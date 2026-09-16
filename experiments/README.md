@@ -30,6 +30,25 @@ PYTHONPATH=src python experiments/benchmark_qdq.py \
 `prototype_triton_qdq.py` 保留了不同 Triton block size 的调优实验，不属于
 pip 包接口。
 
+验证 `return_qparams=True` 的默认输出对齐、`Q × scale` 反量化重构和
+identity STE：
+
+```bash
+PYTHONPATH=src python experiments/validate_return_qparams.py \
+  --device cuda --rows 256 --hidden 2048
+```
+
+测量返回数值 Q/scale 的物化开销：
+
+```bash
+PYTHONPATH=src python experiments/benchmark_return_qparams.py \
+  --rows 65536 --hidden 2048 --experts 256 \
+  --warmup 3 --iterations 10 --repeats 3
+```
+
+A100 实测的验证和性能结果见
+[`results/return_qparams_a100.md`](results/return_qparams_a100.md)。
+
 MoE FC2 输入的 per-expert global scale 融合 QDQ：
 
 ```bash

@@ -1,3 +1,4 @@
+import inspect
 import math
 
 import pytest
@@ -13,6 +14,7 @@ from experiments.compare_bf16_nvfp4_linear import (
     format_comparison_markdown,
 )
 from qdq.fp8_e4m3 import fake_fp8_e4m3_quantization_ste
+from qdq import QDQResult
 from qdq.fp8_e4m3._core import (
     FP8_E4M3_DTYPE as TORCH_FP8_E4M3_DTYPE,
     FP8_E4M3_MAX as TORCH_FP8_E4M3_MAX,
@@ -49,6 +51,7 @@ def test_public_api_exports_generic_ste():
         "int4",
         "mxfp4",
         "nvfp4",
+        "QDQResult",
         "fake_fp8_e4m3_quantization_ste",
         "fake_int4_quantization_ste",
         "fake_mxfp4_quantization_ste",
@@ -58,6 +61,7 @@ def test_public_api_exports_generic_ste():
     assert qdq.int4.__all__ == ["fake_int4_quantization_ste"]
     assert qdq.mxfp4.__all__ == ["fake_mxfp4_quantization_ste"]
     assert qdq.nvfp4.__all__ == ["fake_nvfp4_quantization_ste"]
+    assert qdq.QDQResult is QDQResult
     assert (
         qdq.fake_fp8_e4m3_quantization_ste
         is fake_fp8_e4m3_quantization_ste
@@ -72,6 +76,32 @@ def test_public_api_exports_generic_ste():
     assert qdq.mxfp4.fake_mxfp4_quantization_ste is fake_mxfp4_quantization_ste
     assert qdq.fake_nvfp4_quantization_ste is fake_nvfp4_quantization_ste
     assert qdq.nvfp4.fake_nvfp4_quantization_ste is fake_nvfp4_quantization_ste
+
+
+def test_return_qparams_is_opt_in_and_defaults_to_tensor_output():
+    public_functions = (
+        fake_fp8_e4m3_quantization_ste,
+        fake_int4_quantization_ste,
+        fake_mxfp4_quantization_ste,
+        fake_nvfp4_quantization_ste,
+    )
+    for function in public_functions:
+        parameter = inspect.signature(function).parameters["return_qparams"]
+        assert parameter.default is False
+
+    int4_output = fake_int4_quantization_ste(
+        torch.randn(2, 16),
+        group_size=16,
+    )
+    mxfp4_output = fake_mxfp4_quantization_ste(
+        torch.randn(2, 32, dtype=torch.bfloat16),
+    )
+    nvfp4_output = fake_nvfp4_quantization_ste(
+        torch.randn(2, 16, dtype=torch.bfloat16),
+    )
+    assert isinstance(int4_output, torch.Tensor)
+    assert isinstance(mxfp4_output, torch.Tensor)
+    assert isinstance(nvfp4_output, torch.Tensor)
 
 
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
@@ -128,6 +158,78 @@ def test_mxfp4_ste_has_identity_gradient_and_preserves_main_grad():
     assert output.main_grad is main_grad
     output.backward(upstream)
     assert torch.equal(x.grad.view(torch.uint8), upstream.view(torch.uint8))
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@pytest.mark.parametrize("group_size", [32, 128])
+def test_mxfp4_return_qparams_are_numerical_and_reconstruct_output(
+    dtype,
+    group_size,
+):
+    torch.manual_seed(91)
+    x = torch.randn(7, 256, dtype=dtype)
+    expected = fake_mxfp4_quantization_ste(x, group_size=group_size)
+    result = fake_mxfp4_quantization_ste(
+        x,
+        group_size=group_size,
+        return_qparams=True,
+    )
+
+    assert isinstance(result, QDQResult)
+    assert result.q.shape == x.shape
+    assert result.q.dtype == dtype
+    assert result.scale.shape == (7, 256 // group_size)
+    assert result.scale.dtype == torch.float32
+    assert result.global_scale is None
+    assert not result.q.requires_grad
+    assert not result.scale.requires_grad
+    assert torch.equal(result.output.view(torch.uint8), expected.view(torch.uint8))
+
+    allowed = torch.tensor(
+        [-6.0, -4.0, -3.0, -2.0, -1.5, -1.0, -0.5,
+         0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0],
+        dtype=dtype,
+    )
+    assert torch.isin(result.q, allowed).all()
+    expanded_scale = torch.repeat_interleave(
+        result.scale,
+        group_size,
+        dim=-1,
+    )
+    reconstructed = (result.q.float() * expanded_scale).to(dtype)
+    assert torch.equal(
+        reconstructed.view(torch.uint8),
+        result.output.view(torch.uint8),
+    )
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is unavailable")
+@pytest.mark.parametrize("group_size", [32, 128])
+def test_fused_mxfp4_return_qparams_matches_default_and_reconstructs(
+    group_size,
+):
+    torch.manual_seed(910)
+    x = torch.randn(256, 2048, device="cuda", dtype=torch.bfloat16)
+    expected = fake_mxfp4_quantization_ste(x, group_size=group_size)
+    result = fake_mxfp4_quantization_ste(
+        x,
+        group_size=group_size,
+        return_qparams=True,
+    )
+    expanded_scale = torch.repeat_interleave(
+        result.scale,
+        group_size,
+        dim=-1,
+    )[..., : x.shape[-1]]
+    reconstructed = (result.q.float() * expanded_scale).to(x.dtype)
+    assert torch.equal(
+        result.output.view(torch.uint8),
+        expected.view(torch.uint8),
+    )
+    assert torch.equal(
+        reconstructed.view(torch.uint8),
+        result.output.view(torch.uint8),
+    )
 
 
 def test_mxfp4_nvfp4_compatible_arguments_preserve_numerics():
@@ -372,6 +474,44 @@ def test_fp8_e4m3_ste_has_identity_gradient_and_preserves_main_grad():
     assert torch.equal(x.grad.view(torch.uint8), upstream.view(torch.uint8))
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is unavailable")
+@pytest.mark.parametrize("per_token", [False, True])
+def test_fp8_e4m3_return_qparams_reconstructs_output_and_keeps_ste(per_token):
+    shape = (7, 64) if per_token else (448,)
+    x = torch.randn(
+        shape,
+        device="cuda",
+        dtype=torch.bfloat16,
+        requires_grad=True,
+    )
+    expected = fake_fp8_e4m3_quantization_ste(x, per_token=per_token)
+    result = fake_fp8_e4m3_quantization_ste(
+        x,
+        per_token=per_token,
+        return_qparams=True,
+    )
+    assert isinstance(result, QDQResult)
+    assert result.q.shape == x.shape
+    assert result.q.dtype == TORCH_FP8_E4M3_DTYPE
+    assert result.scale.dtype == torch.float32
+    assert result.scale.shape == ((7, 1) if per_token else ())
+    assert result.global_scale is None
+    reconstructed = (result.q.float() * result.scale).to(x.dtype)
+    assert torch.equal(
+        reconstructed.view(torch.uint8),
+        result.output.view(torch.uint8),
+    )
+    assert torch.equal(
+        result.output.view(torch.uint8),
+        expected.view(torch.uint8),
+    )
+    upstream = torch.randn_like(x)
+    result.output.backward(upstream)
+    assert torch.equal(x.grad.view(torch.uint8), upstream.view(torch.uint8))
+    assert not result.q.requires_grad
+    assert not result.scale.requires_grad
+
+
 def test_per_token_fp8_e4m3_validates_input_and_scale():
     with pytest.raises(ValueError, match=r"shape \(2, 1\)"):
         fake_fp8_e4m3_quantization_ste(
@@ -393,6 +533,41 @@ def test_per_token_fp8_e4m3_validates_input_and_scale():
     with pytest.raises(ValueError, match="requires CUDA"):
         fake_fp8_e4m3_quantization_ste(
             torch.randn(2, 16, dtype=torch.bfloat16),
+            per_token=True,
+        )
+    with pytest.raises(ValueError, match="token_group requires per_token=True"):
+        fake_fp8_e4m3_quantization_ste(
+            torch.randn(2, 16, dtype=torch.bfloat16),
+            token_group=8,
+        )
+    with pytest.raises(ValueError, match="token_group must be positive"):
+        fake_fp8_e4m3_quantization_ste(
+            torch.randn(2, 16, dtype=torch.bfloat16),
+            per_token=True,
+            token_group=0,
+        )
+    with pytest.raises(ValueError, match="divisible by token_group=8"):
+        fake_fp8_e4m3_quantization_ste(
+            torch.randn(2, 20, dtype=torch.bfloat16),
+            per_token=True,
+            token_group=8,
+        )
+    with pytest.raises(ValueError, match=r"shape \(2, 2\)"):
+        fake_fp8_e4m3_quantization_ste(
+            torch.randn(2, 16, dtype=torch.bfloat16),
+            torch.ones(2, 1, dtype=torch.float32),
+            per_token=True,
+            token_group=8,
+        )
+    with pytest.raises(ValueError, match=r"\[..., hidden\]"):
+        fake_fp8_e4m3_quantization_ste(
+            torch.randn(16, dtype=torch.bfloat16),
+            per_token=True,
+        )
+    with pytest.raises(ValueError, match=r"shape \(2, 3, 1\)"):
+        fake_fp8_e4m3_quantization_ste(
+            torch.randn(2, 3, 16, dtype=torch.bfloat16),
+            torch.ones(2, 3, dtype=torch.float32),
             per_token=True,
         )
 
@@ -479,6 +654,223 @@ def test_per_token_fp8_e4m3_ste_has_identity_gradient():
     assert torch.equal(x.grad.view(torch.uint8), upstream.view(torch.uint8))
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is unavailable")
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_per_token_group_fp8_e4m3_quantize_and_qdq_match_reference(dtype):
+    torch.manual_seed(2027)
+    token_group = 128
+    x = torch.randn(11, 512, device="cuda", dtype=dtype) * 8
+    x[0, :token_group].zero_()
+    num_groups = x.shape[1] // token_group
+    grouped = x.unflatten(-1, (num_groups, token_group))
+
+    expected_scales = (
+        grouped.abs().amax(dim=-1).float() / TORCH_FP8_E4M3_MAX
+    ).clamp_min(torch.finfo(torch.float32).tiny)
+    expected_quantized = (grouped.float() / expected_scales.unsqueeze(-1)).clamp(
+        min=-TORCH_FP8_E4M3_MAX,
+        max=TORCH_FP8_E4M3_MAX,
+    ).to(TORCH_FP8_E4M3_DTYPE).flatten(-2)
+
+    quantized, scales = _per_token_fp8_e4m3_quantize(x, token_group=token_group)
+    assert quantized.shape == x.shape
+    assert quantized.dtype == TORCH_FP8_E4M3_DTYPE
+    assert scales.shape == (x.shape[0], num_groups)
+    assert scales.dtype == torch.float32
+    assert torch.equal(
+        quantized.view(torch.uint8),
+        expected_quantized.view(torch.uint8),
+    )
+    assert torch.equal(scales, expected_scales)
+
+    expected_qdq = (
+        expected_quantized.unflatten(-1, (num_groups, token_group)).float()
+        * expected_scales.unsqueeze(-1)
+    ).flatten(-2).to(dtype)
+    actual_qdq = fake_fp8_e4m3_quantization_ste(
+        x,
+        per_token=True,
+        token_group=token_group,
+    )
+    assert actual_qdq.shape == x.shape
+    assert actual_qdq.dtype == dtype
+    assert torch.equal(
+        actual_qdq.view(torch.uint8),
+        expected_qdq.view(torch.uint8),
+    )
+
+    full_row = fake_fp8_e4m3_quantization_ste(x, per_token=True)
+    grouped_as_row = fake_fp8_e4m3_quantization_ste(
+        x,
+        per_token=True,
+        token_group=x.shape[1],
+    )
+    assert torch.equal(
+        grouped_as_row.view(torch.uint8),
+        full_row.view(torch.uint8),
+    )
+
+    fixed_scales = torch.rand(
+        x.shape[0],
+        num_groups,
+        device=x.device,
+        dtype=torch.float32,
+    ).clamp_min(0.01)
+    fixed_expected_quantized = (
+        grouped.float() / fixed_scales.unsqueeze(-1)
+    ).clamp(
+        min=-TORCH_FP8_E4M3_MAX,
+        max=TORCH_FP8_E4M3_MAX,
+    ).to(TORCH_FP8_E4M3_DTYPE).flatten(-2)
+    fixed_quantized, returned_scales = _per_token_fp8_e4m3_quantize(
+        x,
+        fixed_scales,
+        token_group,
+    )
+    assert returned_scales is fixed_scales
+    assert torch.equal(
+        fixed_quantized.view(torch.uint8),
+        fixed_expected_quantized.view(torch.uint8),
+    )
+    fixed_expected_qdq = (
+        fixed_expected_quantized.unflatten(-1, (num_groups, token_group)).float()
+        * fixed_scales.unsqueeze(-1)
+    ).flatten(-2).to(dtype)
+    fixed_actual_qdq = fake_fp8_e4m3_quantization_ste(
+        x,
+        fixed_scales,
+        per_token=True,
+        token_group=token_group,
+    )
+    assert torch.equal(
+        fixed_actual_qdq.view(torch.uint8),
+        fixed_expected_qdq.view(torch.uint8),
+    )
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is unavailable")
+def test_per_token_fp8_e4m3_supports_batch_token_hidden():
+    torch.manual_seed(2028)
+    x = torch.randn(3, 5, 256, device="cuda", dtype=torch.bfloat16) * 8
+    x[1, 2].zero_()
+    token_group = 128
+    num_groups = x.shape[-1] // token_group
+
+    expected_scales = (
+        x.abs().amax(dim=-1, keepdim=True).float() / TORCH_FP8_E4M3_MAX
+    ).clamp_min(torch.finfo(torch.float32).tiny)
+    expected_qdq = (x.float() / expected_scales).clamp(
+        min=-TORCH_FP8_E4M3_MAX,
+        max=TORCH_FP8_E4M3_MAX,
+    ).to(TORCH_FP8_E4M3_DTYPE).float() * expected_scales
+    actual = fake_fp8_e4m3_quantization_ste(x, per_token=True)
+    assert actual.shape == x.shape
+    assert torch.equal(
+        actual.view(torch.uint8),
+        expected_qdq.to(x.dtype).view(torch.uint8),
+    )
+
+    flat = fake_fp8_e4m3_quantization_ste(x.flatten(0, 1), per_token=True)
+    assert torch.equal(
+        actual.view(torch.uint8),
+        flat.view(*x.shape).view(torch.uint8),
+    )
+
+    grouped = x.unflatten(-1, (num_groups, token_group))
+    grouped_scales = (
+        grouped.abs().amax(dim=-1).float() / TORCH_FP8_E4M3_MAX
+    ).clamp_min(torch.finfo(torch.float32).tiny)
+    grouped_qdq = (
+        grouped.float() / grouped_scales.unsqueeze(-1)
+    ).clamp(
+        min=-TORCH_FP8_E4M3_MAX,
+        max=TORCH_FP8_E4M3_MAX,
+    ).to(TORCH_FP8_E4M3_DTYPE).float() * grouped_scales.unsqueeze(-1)
+    grouped_actual = fake_fp8_e4m3_quantization_ste(
+        x,
+        per_token=True,
+        token_group=token_group,
+    )
+    assert grouped_actual.shape == x.shape
+    assert torch.equal(
+        grouped_actual.view(torch.uint8),
+        grouped_qdq.flatten(-2).to(x.dtype).view(torch.uint8),
+    )
+
+    result = fake_fp8_e4m3_quantization_ste(
+        x,
+        per_token=True,
+        token_group=token_group,
+        return_qparams=True,
+    )
+    assert result.scale.shape == (3, 5, num_groups)
+    reconstructed = (
+        result.q.unflatten(-1, (num_groups, token_group)).float()
+        * result.scale.unsqueeze(-1)
+    ).flatten(-2).to(x.dtype)
+    assert torch.equal(
+        reconstructed.view(torch.uint8),
+        result.output.view(torch.uint8),
+    )
+
+    x_grad = x.detach().requires_grad_(True)
+    upstream = torch.randn_like(x_grad)
+    fake_fp8_e4m3_quantization_ste(
+        x_grad,
+        per_token=True,
+        token_group=token_group,
+    ).backward(upstream)
+    assert torch.equal(
+        x_grad.grad.view(torch.uint8),
+        upstream.view(torch.uint8),
+    )
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is unavailable")
+def test_per_token_group_fp8_e4m3_return_qparams_and_ste():
+    token_group = 128
+    x = torch.randn(
+        7,
+        256,
+        device="cuda",
+        dtype=torch.bfloat16,
+        requires_grad=True,
+    )
+    expected = fake_fp8_e4m3_quantization_ste(
+        x,
+        per_token=True,
+        token_group=token_group,
+    )
+    result = fake_fp8_e4m3_quantization_ste(
+        x,
+        per_token=True,
+        token_group=token_group,
+        return_qparams=True,
+    )
+    assert isinstance(result, QDQResult)
+    assert result.q.shape == x.shape
+    assert result.q.dtype == TORCH_FP8_E4M3_DTYPE
+    assert result.scale.dtype == torch.float32
+    assert result.scale.shape == (7, 2)
+    reconstructed = (
+        result.q.unflatten(-1, (2, token_group)).float()
+        * result.scale.unsqueeze(-1)
+    ).flatten(-2).to(x.dtype)
+    assert torch.equal(
+        reconstructed.view(torch.uint8),
+        result.output.view(torch.uint8),
+    )
+    assert torch.equal(
+        result.output.view(torch.uint8),
+        expected.view(torch.uint8),
+    )
+    upstream = torch.randn_like(x)
+    result.output.backward(upstream)
+    assert torch.equal(x.grad.view(torch.uint8), upstream.view(torch.uint8))
+    assert not result.q.requires_grad
+    assert not result.scale.requires_grad
+
+
 def _provided_int4_qdq_reference(
     x: torch.Tensor,
     group_size: int,
@@ -548,6 +940,67 @@ def test_int4_ste_has_identity_gradient_and_preserves_main_grad():
     assert output.main_grad is main_grad
     output.backward(upstream)
     torch.testing.assert_close(x.grad, upstream, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_int4_return_qparams_reconstructs_output_and_keeps_ste(dtype):
+    torch.manual_seed(92)
+    x = torch.randn(5, 64, dtype=dtype, requires_grad=True)
+    expected = fake_int4_quantization_ste(x, group_size=16)
+    result = fake_int4_quantization_ste(
+        x,
+        group_size=16,
+        return_qparams=True,
+    )
+    assert isinstance(result, QDQResult)
+    assert result.q.shape == x.shape
+    assert result.q.dtype == dtype
+    assert result.scale.shape == (5, 4)
+    assert result.scale.dtype == dtype
+    assert result.global_scale is None
+    assert int(result.q.min()) >= -8
+    assert int(result.q.max()) <= 7
+    reconstructed = (
+        result.q.to(dtype).unflatten(-1, (4, 16))
+        * result.scale.unsqueeze(-1)
+    ).flatten(-2).to(dtype)
+    assert torch.equal(
+        reconstructed.view(torch.uint8),
+        result.output.view(torch.uint8),
+    )
+    assert torch.equal(result.output.view(torch.uint8), expected.view(torch.uint8))
+    upstream = torch.randn_like(x)
+    result.output.backward(upstream)
+    assert torch.equal(x.grad.view(torch.uint8), upstream.view(torch.uint8))
+    assert not result.q.requires_grad
+    assert not result.scale.requires_grad
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is unavailable")
+@pytest.mark.parametrize("group_size", [16, 128])
+def test_fused_int4_return_qparams_matches_default_and_reconstructs(
+    group_size,
+):
+    torch.manual_seed(920)
+    x = torch.randn(256, 2048, device="cuda", dtype=torch.bfloat16)
+    expected = fake_int4_quantization_ste(x, group_size=group_size)
+    result = fake_int4_quantization_ste(
+        x,
+        group_size=group_size,
+        return_qparams=True,
+    )
+    reconstructed = (
+        result.q.unflatten(-1, (x.shape[-1] // group_size, group_size))
+        * result.scale.unsqueeze(-1)
+    ).flatten(-2)
+    assert torch.equal(
+        result.output.view(torch.uint8),
+        expected.view(torch.uint8),
+    )
+    assert torch.equal(
+        reconstructed.view(torch.uint8),
+        result.output.view(torch.uint8),
+    )
 
 
 def test_int4_qdq_requires_divisible_last_dimension():
@@ -743,6 +1196,43 @@ def test_generic_ste_supports_weight_and_fixed_or_dynamic_activation():
     )
 
 
+@pytest.mark.parametrize("fixed", [False, True])
+def test_nvfp4_return_qparams_reconstructs_tensor_scale_output(fixed):
+    torch.manual_seed(93)
+    x = torch.randn(7, 32, dtype=torch.bfloat16, requires_grad=True)
+    kwargs = {"input_global_scale": 131.0} if fixed else {}
+    expected = fake_nvfp4_quantization_ste(x, **kwargs)
+    result = fake_nvfp4_quantization_ste(
+        x,
+        return_qparams=True,
+        **kwargs,
+    )
+    assert isinstance(result, QDQResult)
+    assert result.q.shape == x.shape
+    assert result.q.dtype == x.dtype
+    assert result.scale.shape == (7, 2)
+    assert result.scale.dtype == torch.float32
+    assert result.global_scale is not None
+    assert result.global_scale.shape == (1,)
+    assert result.global_scale.dtype == torch.float32
+    effective_scale = result.scale / result.global_scale.reshape(1, 1)
+    reconstructed = (
+        result.q.float().unflatten(-1, (2, 16))
+        * effective_scale.unsqueeze(-1)
+    ).flatten(-2).to(x.dtype)
+    assert torch.equal(
+        reconstructed.view(torch.uint8),
+        result.output.view(torch.uint8),
+    )
+    assert torch.equal(result.output.view(torch.uint8), expected.view(torch.uint8))
+    upstream = torch.randn_like(x)
+    result.output.backward(upstream)
+    assert torch.equal(x.grad.view(torch.uint8), upstream.view(torch.uint8))
+    assert not result.q.requires_grad
+    assert not result.scale.requires_grad
+    assert not result.global_scale.requires_grad
+
+
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32])
 def test_per_expert_qdq_matches_split_loop_and_cat_bitwise(dtype):
     torch.manual_seed(1234)
@@ -771,6 +1261,82 @@ def test_per_expert_qdq_ste_has_identity_gradient():
         tokens_per_expert=counts,
     ).backward(upstream)
     torch.testing.assert_close(x.grad, upstream, rtol=0, atol=0)
+
+
+def test_nvfp4_per_expert_return_qparams_reconstructs_output():
+    torch.manual_seed(94)
+    counts = [2, 0, 3, 1]
+    x = torch.randn(sum(counts), 32, dtype=torch.bfloat16)
+    expected = fake_nvfp4_quantization_ste(x, tokens_per_expert=counts)
+    result = fake_nvfp4_quantization_ste(
+        x,
+        tokens_per_expert=counts,
+        return_qparams=True,
+    )
+    assert result.global_scale is not None
+    assert result.global_scale.shape == (len(counts),)
+    row_global_scale = torch.repeat_interleave(
+        result.global_scale,
+        torch.tensor(counts),
+    ).unsqueeze(-1)
+    effective_scale = result.scale / row_global_scale
+    reconstructed = (
+        result.q.float().unflatten(-1, (2, 16))
+        * effective_scale.unsqueeze(-1)
+    ).flatten(-2).to(x.dtype)
+    assert torch.equal(
+        reconstructed.view(torch.uint8),
+        result.output.view(torch.uint8),
+    )
+    assert torch.equal(result.output.view(torch.uint8), expected.view(torch.uint8))
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is unavailable")
+@pytest.mark.parametrize("scale_mode", ["fixed", "dynamic", "per_expert"])
+def test_fused_nvfp4_return_qparams_matches_default_and_reconstructs(
+    scale_mode,
+):
+    torch.manual_seed(940)
+    if scale_mode == "dynamic":
+        # Cross the dynamic Triton threshold so this covers the compiled
+        # amax + multi-output path, not only the PyTorch fallback.
+        x = torch.randn(4096, 2048, device="cuda", dtype=torch.bfloat16)
+        kwargs = {}
+    elif scale_mode == "per_expert":
+        x = torch.randn(64, 2048, device="cuda", dtype=torch.bfloat16)
+        kwargs = {"tokens_per_expert": [16, 0, 24, 24]}
+    else:
+        x = torch.randn(64, 2048, device="cuda", dtype=torch.bfloat16)
+        kwargs = {"input_global_scale": 131.0}
+
+    expected = fake_nvfp4_quantization_ste(x, **kwargs)
+    result = fake_nvfp4_quantization_ste(
+        x,
+        return_qparams=True,
+        **kwargs,
+    )
+    assert result.global_scale is not None
+    if scale_mode == "per_expert":
+        counts = torch.tensor([16, 0, 24, 24], device=x.device)
+        row_global_scale = torch.repeat_interleave(
+            result.global_scale,
+            counts,
+        ).unsqueeze(-1)
+    else:
+        row_global_scale = result.global_scale.reshape(1, 1)
+    effective_scale = result.scale / row_global_scale
+    reconstructed = (
+        result.q.float().unflatten(-1, (x.shape[-1] // 16, 16))
+        * effective_scale.unsqueeze(-1)
+    ).flatten(-2).to(x.dtype)
+    assert torch.equal(
+        result.output.view(torch.uint8),
+        expected.view(torch.uint8),
+    )
+    assert torch.equal(
+        reconstructed.view(torch.uint8),
+        result.output.view(torch.uint8),
+    )
 
 
 def test_per_expert_qdq_validates_counts():

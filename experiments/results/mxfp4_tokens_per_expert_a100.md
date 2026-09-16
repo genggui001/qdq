@@ -10,7 +10,7 @@
 - 输入：BF16 `[65536, 2048]`
 - MoE：256 experts，非均匀 token 分配，其中 64 个空 expert
 - QDQ 对比：CUDA Event；10 次统一 warmup，每组 20 次调用，共 5 组取 median；
-  六个 fake-QDQ case 与 four 个融合基线 case 轮转交错测量
+  6 个 fake-QDQ case 与 4 个融合前后基线 case 轮转交错测量
 
 ## `tokens_per_expert` 精度验证
 

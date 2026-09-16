@@ -23,13 +23,15 @@ from qdq import fake_nvfp4_quantization_ste
 src/
 ├── qdq/
 │   ├── __init__.py
+│   ├── _result.py
 │   ├── py.typed
 │   ├── fp8_e4m3/
 │   │   ├── __init__.py
 │   │   └── _core.py
 │   ├── int4/
 │   │   ├── __init__.py
-│   │   └── _core.py
+│   │   ├── _core.py
+│   │   └── _triton.py
 │   ├── mxfp4/
 │   │   ├── __init__.py
 │   │   ├── _core.py
@@ -68,6 +70,43 @@ pip wheel . --no-deps -w dist
 
 ## 使用
 
+### 返回数值 Q 和 scale
+
+四个公开 fake-QDQ 函数都支持 `return_qparams=True`。默认值为
+`False`，此时仍直接返回 Tensor，并且保持原有快速路径：
+
+```python
+from qdq import fake_nvfp4_quantization_ste
+
+result = fake_nvfp4_quantization_ste(x, return_qparams=True)
+x_qdq = result.output       # 也可以使用 result.dequantized
+q = result.q                # 未 packed 的数值量化值
+scale = result.scale
+global_scale = result.global_scale
+```
+
+`result` 是 `qdq.QDQResult`。`output` 保留与默认路径相同的 identity
+STE；`q`/`scale`/`global_scale` 都已 detach，不参与 backward。返回的
+`q` 是未打包的原始数值，不是 FP4 nibble code；调用方可以根据自己的
+layout 再执行 code 映射和 packing。
+
+| 格式 | `q` | `scale` | `global_scale` |
+|---|---|---|---|
+| FP8 E4M3 | `float8_e4m3fn`，与输入同 shape | FP32 scalar 或 `[T,1]` | `None` |
+| INT4 | 输入 dtype，同 shape，数值范围 `[-8,7]` | 输入 dtype，`[M,K/group_size]` | `None` |
+| MXFP4 | 输入 dtype，同 shape，E2M1 数值 | FP32 decoded E8M0 block scale | `None` |
+| NVFP4 | 输入 dtype，同 shape，E2M1 数值 | FP32 rounded E4M3 block scale | FP32 `[1]` 或 per-expert `[E]` |
+
+INT4 的 `q` 保留在输入 dtype，用于完整保留原算法中的 signed zero；
+需要打包时可在外部映射为整数。NVFP4 的反量化关系为
+`output = q * (scale / global_scale)`，MXFP4/INT4/FP8 的反量化关系为
+`output = q * scale`（block scale 需先展开到输入 shape）。
+
+连续 CUDA BF16/FP16 上，INT4、MXFP4 和 NVFP4 的多输出路径仍使用
+单个融合 Triton kernel，在同次量化中写出 `output`/`q`/`scale`。
+但数值 Q 与 scale 必须物化，因此会增加显存占用和写带宽；不需要
+中间结果时应保持默认 `return_qparams=False`。
+
 ### FP8 E4M3
 
 ```python
@@ -79,14 +118,22 @@ x_fixed_qdq = fake_fp8_e4m3_quantization_ste(x, scale)
 # scale=None 或省略 scale：按当前 Tensor 的 amax 动态计算 scale。
 x_dynamic_qdq = fake_fp8_e4m3_quantization_ste(x)
 
-# [T, K] 输入：每个 token 独立计算一个动态 scale。
+# [T, K] 或 [B, T, K]：每个 token 独立计算一个动态 scale。
 x_per_token_qdq = fake_fp8_e4m3_quantization_ste(x, per_token=True)
 
-# 也可以传入已有的 per-token FP32 scale，形状必须是 [T, 1]。
+# 也可以传入已有的 per-token FP32 scale，形状必须是 [..., 1]。
 x_per_token_fixed_qdq = fake_fp8_e4m3_quantization_ste(
     x,
     per_token_scale,
     per_token=True,
+)
+
+# 在 per-token 基础上，沿最后一维按 token_group 分组统计 scale。
+# 例如 token_group=128 时，S 的形状是 [..., K // 128]。
+x_token_group_qdq = fake_fp8_e4m3_quantization_ste(
+    x,
+    per_token=True,
+    token_group=128,
 )
 ```
 
@@ -100,19 +147,31 @@ x_per_token_fixed_qdq = fake_fp8_e4m3_quantization_ste(
 Tensor，使 BF16 输入直接提升为 FP32 结果，避免为整个输入单独生成
 `x.float()` 中间 Tensor。
 
-`per_token=True` 要求 CUDA BF16/FP16 二维输入 `[T, K]`。不传 `scale` 时动态
-按行计算；传入时要求 `scale` 是同设备的 FP32 Tensor，形状严格为 `[T,1]`。
-内部生成 `Q: float8_e4m3fn[T,K]` 和 `S: float32[T,1]`：
+`per_token=True` 要求 CUDA BF16/FP16 输入，形状为 `[..., K]`，例如 `[T, K]`
+或 `[B, T, K]`。不传 `scale` 时沿最后一维动态计算；传入时要求 `scale` 是同设备
+的 FP32 Tensor，形状严格为 `[..., 1]`。内部生成 `Q` 与输入同形，`S` 形状为
+`[..., 1]`：
 
 ```python
-S = X.abs().amax(dim=1, keepdim=True).float() / 448
+S = X.abs().amax(dim=-1, keepdim=True).float() / 448
 Q = FP8_E4M3FN(X / S)
 X_qdq = (Q.float() * S).to(X.dtype)
 ```
 
-全零 token 的 scale 使用 FP32 最小 normal 正数，QDQ 输出仍为全零。公开函数
-保持原有 fake-quant/STE 契约，只返回 `X_qdq`；`Q` 和 `S` 是 forward 内部的
-量化表示。
+`token_group` 只能和 `per_token=True` 一起使用，并要求 `K` 能被 `token_group`
+整除。此时每个 token 在最后一维按组统计 absmax，`S` 的形状为
+`[..., K // token_group]`：
+
+```python
+G = token_group
+Xg = X.unflatten(-1, (K // G, G))
+S = Xg.abs().amax(dim=-1).float() / 448
+Q = FP8_E4M3FN(Xg / S.unsqueeze(-1)).flatten(-2)
+X_qdq = (Q.unflatten(-1, (K // G, G)).float() * S.unsqueeze(-1)).flatten(-2).to(X.dtype)
+```
+
+全零 token 的 scale 使用 FP32 最小 normal 正数，QDQ 输出仍为全零。
+默认返回 `X_qdq`；需要 `Q` 和 `S` 时使用 `return_qparams=True`。
 
 也可以从顶层导入：
 

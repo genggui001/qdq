@@ -5,10 +5,12 @@ from __future__ import annotations
 import math
 import operator
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, Literal, overload
 
 import torch
 import torch.nn.functional as F
+
+from .._result import QDQResult, attach_identity_ste
 
 
 MXFP4_BLOCK_SIZE = 32
@@ -20,11 +22,13 @@ try:
     from ._triton import (
         triton_dequant_mxfp4,
         triton_mxfp4_qdq,
+        triton_mxfp4_qdq_with_params,
         triton_mxfp4_quantize,
     )
 except (ImportError, AttributeError):
     triton_dequant_mxfp4 = None
     triton_mxfp4_qdq = None
+    triton_mxfp4_qdq_with_params = None
     triton_mxfp4_quantize = None
 
 
@@ -291,6 +295,53 @@ def _mxfp4_qdq(
     return _dequant_mxfp4(quantized, scale, x.dtype, group_size)
 
 
+def _mxfp4_qdq_with_params_reference(
+    x: torch.Tensor,
+    group_size: int,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Return QDQ output plus numerical Q and E8M0 scale."""
+    packed, encoded_scale = _mxfp4_quantize_reference(x, group_size)
+    logical_dim = x.shape[-1]
+    low = packed & 0x0F
+    high = packed >> 4
+    codes = torch.stack((low, high), dim=-1).reshape(
+        *x.shape[:-1],
+        logical_dim,
+    )
+    codebook = torch.tensor(
+        _E2M1_CODEBOOK,
+        dtype=torch.float32,
+        device=x.device,
+    )
+    q_float = codebook[(codes & 0x07).to(torch.int64)]
+    q_float = torch.where((codes & 0x08) != 0, -q_float, q_float)
+    q = q_float.to(x.dtype)
+    scale = _e8m0_scale_from_byte(encoded_scale)
+    expanded_scale = torch.repeat_interleave(
+        scale,
+        group_size,
+        dim=-1,
+    )[..., :logical_dim]
+    output = (q_float * expanded_scale).to(x.dtype)
+    return output, q, scale
+
+
+def _mxfp4_qdq_with_params(
+    x: torch.Tensor,
+    group_size: int,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Use the single-kernel numerical-Q path when supported."""
+    _validate_mxfp4_input(x, group_size)
+    if (
+        triton_mxfp4_qdq_with_params is not None
+        and x.is_cuda
+        and x.is_contiguous()
+        and group_size <= _TRITON_MAX_GROUP_SIZE
+    ):
+        return triton_mxfp4_qdq_with_params(x, group_size)
+    return _mxfp4_qdq_with_params_reference(x, group_size)
+
+
 class _FakeMXFP4QuantizationSTE(torch.autograd.Function):
 
     @staticmethod
@@ -313,6 +364,7 @@ class _FakeMXFP4QuantizationSTE(torch.autograd.Function):
         return grad_outputs[0], None
 
 
+@overload
 def fake_mxfp4_quantization_ste(
     x: torch.Tensor,
     group_size: int = MXFP4_BLOCK_SIZE,
@@ -320,7 +372,43 @@ def fake_mxfp4_quantization_ste(
     *,
     input_global_scale: torch.Tensor | float | None = None,
     tokens_per_expert: torch.Tensor | Sequence[int] | None = None,
-) -> torch.Tensor:
+    return_qparams: Literal[False] = False,
+) -> torch.Tensor: ...
+
+
+@overload
+def fake_mxfp4_quantization_ste(
+    x: torch.Tensor,
+    group_size: int = MXFP4_BLOCK_SIZE,
+    global_amax: torch.Tensor | float | None = None,
+    *,
+    input_global_scale: torch.Tensor | float | None = None,
+    tokens_per_expert: torch.Tensor | Sequence[int] | None = None,
+    return_qparams: Literal[True],
+) -> QDQResult: ...
+
+
+@overload
+def fake_mxfp4_quantization_ste(
+    x: torch.Tensor,
+    group_size: int = MXFP4_BLOCK_SIZE,
+    global_amax: torch.Tensor | float | None = None,
+    *,
+    input_global_scale: torch.Tensor | float | None = None,
+    tokens_per_expert: torch.Tensor | Sequence[int] | None = None,
+    return_qparams: bool,
+) -> torch.Tensor | QDQResult: ...
+
+
+def fake_mxfp4_quantization_ste(
+    x: torch.Tensor,
+    group_size: int = MXFP4_BLOCK_SIZE,
+    global_amax: torch.Tensor | float | None = None,
+    *,
+    input_global_scale: torch.Tensor | float | None = None,
+    tokens_per_expert: torch.Tensor | Sequence[int] | None = None,
+    return_qparams: bool = False,
+) -> torch.Tensor | QDQResult:
     """Apply vLLM-aligned MXFP4 QDQ with an identity STE.
 
     vLLM/OCP MXFP4 uses 32-value blocks by default. This implementation also
@@ -333,6 +421,10 @@ def fake_mxfp4_quantization_ste(
     the complete 2D tensor. Python/CPU counts are validated fully. CUDA counts
     validate shape/dtype only so the hot path does not synchronize the host;
     their values remain a caller contract.
+
+    ``return_qparams=True`` additionally returns the numerical E2M1 ``q`` in
+    the input dtype/shape and decoded FP32 E8M0 block scale. No packed code is
+    returned; the CUDA path writes all three outputs in one fused kernel.
 
     """
     _validate_mxfp4_input(x, group_size)
@@ -351,6 +443,21 @@ def fake_mxfp4_quantization_ste(
         allow_zero=False,
     )
     _validate_tokens_per_expert(tokens_per_expert, x=x)
+    if return_qparams:
+        with torch.no_grad():
+            dequantized, quantized, scale = _mxfp4_qdq_with_params(
+                x,
+                group_size,
+            )
+        x_out = attach_identity_ste(x, dequantized)
+        if hasattr(x, "main_grad"):
+            x_out.main_grad = x.main_grad
+        return QDQResult(
+            output=x_out,
+            q=quantized.detach(),
+            scale=scale.detach(),
+        )
+
     x_out = _FakeMXFP4QuantizationSTE.apply(x, group_size)
     if hasattr(x, "main_grad"):
         x_out.main_grad = x.main_grad

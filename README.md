@@ -92,6 +92,16 @@ out = flash_attn_func_fp8_qdq(
 普通安装不构建其 CUDA 后端；完整安装、varlen 示例、支持范围与已知精度限制见
 [Attention 使用说明](docs/flash_attn.md)。原有四个量化算子的安装与接口继续保留。
 
+针对 `opencompass`、`megatron-next-torch-29`、`ms-swift-cuda-132`，提供固定构建脚本：
+
+```bash
+python3 scripts/build_three_envs.py --ptxas /path/to/ptxas-13.3.33 --install
+```
+
+脚本为三个环境各自编译完整 wheel，在 A100 物理卡 6 跑全量测试，通过后再安装并复测。
+省略 `--install` 只做构建和隔离测试；不更换环境中的 Torch、Triton 或 CUDA。
+构建步骤、可选参数和 PTXAS 来源见上述 Attention 使用说明。
+
 ## 使用
 
 ### 返回数值 Q 和 scale

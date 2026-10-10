@@ -1,5 +1,6 @@
 """The optional composite operator must not change ordinary qdq imports."""
 import inspect
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -45,7 +46,7 @@ assert torch.equal(x.grad, torch.ones_like(x))
                             PYTHONPATH=str(Path(qdq.__file__).resolve().parent.parent) + os.pathsep + os.environ.get("PYTHONPATH", "")))
 
 
-def test_missing_extension_reports_installation_hint(monkeypatch):
+def test_missing_extension_reports_installation_hint(monkeypatch, tmp_path):
     from qdq.flash_attn import _runtime
     # Exercise the backend error without relying on any CUDA device or toolkit.
     monkeypatch.setattr(_runtime.sys, "platform", "linux")
@@ -53,11 +54,39 @@ def test_missing_extension_reports_installation_hint(monkeypatch):
     monkeypatch.setattr(torch, "__version__", "2.9.1+cu128")
     import types
     monkeypatch.setitem(sys.modules, "triton", types.SimpleNamespace(__version__="3.5.1"))
+    monkeypatch.setattr(_runtime, "ROOT", tmp_path)
+    (tmp_path / "build_manifest.json").write_text(json.dumps(dict(
+        build_python=[3, 12], build_torch="2.9.1+cu128", build_triton="3.5.1",
+        cxx11_abi=torch._C._GLIBCXX_USE_CXX11_ABI)))
     def missing(name):
         raise ImportError("missing native extension")
     monkeypatch.setattr(_runtime.importlib, "import_module", missing)
     monkeypatch.delenv("FLASH_ATTN_FP8_QDQ_BACKEND", raising=False)
-    with pytest.raises(ImportError, match="QDQ_BUILD_FLASH_ATTN=1"):
+    with pytest.raises(ImportError, match="Required attention extension.*QDQ_BUILD_FLASH_ATTN=1"):
+        _runtime.check_environment()
+
+
+@pytest.mark.parametrize("field,wrong", [
+    ("build_python", [3, 9]), ("build_torch", "another-torch-wheel"),
+    ("build_triton", "another-triton"), ("cxx11_abi", None),
+])
+def test_wrong_wheel_rejected_before_native_load(monkeypatch, tmp_path, field, wrong):
+    from qdq.flash_attn import _runtime
+    import types
+    monkeypatch.setattr(_runtime.sys, "platform", "linux")
+    monkeypatch.setattr(_runtime.sys, "version_info", (3, 12))
+    monkeypatch.setattr(torch, "__version__", "2.9.1+cu128")
+    monkeypatch.setitem(sys.modules, "triton", types.SimpleNamespace(__version__="3.5.1"))
+    monkeypatch.setattr(_runtime, "ROOT", tmp_path)
+    monkeypatch.delenv("FLASH_ATTN_FP8_QDQ_BACKEND", raising=False)
+    build = dict(build_python=[3, 12], build_torch="2.9.1+cu128", build_triton="3.5.1",
+                 cxx11_abi=torch._C._GLIBCXX_USE_CXX11_ABI)
+    build[field] = wrong
+    (tmp_path / "build_manifest.json").write_text(json.dumps(build))
+    def unexpected_load(name):
+        pytest.fail("Mismatched wheel attempted a native extension import: " + name)
+    monkeypatch.setattr(_runtime.importlib, "import_module", unexpected_load)
+    with pytest.raises(RuntimeError, match="wheel/runtime mismatch.*" + field):
         _runtime.check_environment()
 
 

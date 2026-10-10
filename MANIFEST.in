@@ -4,6 +4,7 @@ recursive-include csrc *.h *.hpp *.cuh *.cpp *.cu *.inl
 recursive-include third_party *.h *.hpp *.cuh *.cpp *.cu *.inl *LICENSE*
 recursive-include docs *.md
 recursive-include tests *.py
+recursive-include scripts *.py
 recursive-include experiments *.py *.json *.md
 recursive-exclude * __pycache__ *.pyc *.so
 exclude src/qdq/flash_attn/build_manifest.json

@@ -19,6 +19,8 @@ import threading
 import torch
 import triton
 
+from ._compat import SUPPORTED_TRITON
+
 
 _PTXAS_SHA256 = "7fdd01a4cf50e30746da98989c9272a907f491e6fd7fecfda14642e4375f88fb"
 _FLAGS = ("-lineinfo", "-v", "--gpu-name=sm_80")
@@ -77,8 +79,8 @@ class OptimizedDQ:
     def _verify_tool(self):
         if self.verified:
             return
-        if triton.__version__ != "3.5.1":
-            raise RuntimeError("FP8 QDQ dQ compiler is validated for Triton 3.5.1 only")
+        if triton.__version__ not in SUPPORTED_TRITON:
+            raise RuntimeError("FP8 QDQ dQ compiler requires a qualified Triton version")
         if not self.tool.is_file() or _sha(self.tool.read_bytes()) != _PTXAS_SHA256:
             raise RuntimeError("FLASH_ATTN_FP8_QDQ_MMA_PTXAS must point to the "
                                "verified NVIDIA Linux x86_64 PTXAS 13.3.33 binary")
@@ -171,7 +173,7 @@ class OptimizedDQ:
         query_tiles = grid[1 if meta.get("HEAD_FIRST") else 0]
         if query_tiles * meta.get("BM", 0) < minimum or meta.get("MAXK", 0) < minimum:
             return False
-        return (triton.__version__ == "3.5.1"
+        return (triton.__version__ in SUPPORTED_TRITON
                 and torch.cuda.get_device_capability(args[0].device) == (8, 0))
 
     def __getitem__(self, grid):
@@ -221,7 +223,7 @@ class OptimizedDKV(OptimizedDQ):
     @staticmethod
     def _eligible(args, meta, grid):
         return (meta.get("D") == 256 and bool(args) and not callable(grid)
-                and triton.__version__ == "3.5.1"
+                and triton.__version__ in SUPPORTED_TRITON
                 and torch.cuda.get_device_capability(args[0].device) == (8, 0))
 
 

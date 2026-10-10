@@ -89,18 +89,26 @@ def test_dense_varlen_and_auxiliary(d):
         torch.testing.assert_close(a, b, rtol=0, atol=0)
 
 
-def test_cuda_graph_backward():
+@pytest.mark.parametrize("d", [128, 256])
+def test_cuda_graph_backward(d):
     torch.manual_seed(209303)
     stream = torch.cuda.Stream()
     with torch.cuda.stream(stream):
-        xs = [torch.randn(1, n, h, 128, device="cuda", dtype=torch.bfloat16, requires_grad=True)
-              for n, h in [(4096, 16), (4113, 4), (4113, 4)]]
+        shape = [(4096, 16), (4113, 4), (4113, 4)] if d == 128 else [(193, 8), (271, 2), (271, 2)]
+        xs = [torch.randn(1, n, h, d, device="cuda", dtype=torch.bfloat16, requires_grad=True)
+              for n, h in shape]
         opts = dict(scales(xs), causal=True)
         dy = torch.randn_like(xs[0])
         def run():
             y = fa.flash_attn_func_fp8_qdq(*xs, **opts)
             return y, *torch.autograd.grad(y, xs, dy)
         expected = run()
+        # Compatibility support must retain the optimized assembler path,
+        # not silently bypass it on a newer Triton version.
+        from qdq.flash_attn._core import _load_backend
+        backend = _load_backend()
+        compiler = backend._bwd_dq if d == 128 else backend._bwd_dkv_compiled
+        assert compiler.stats["loads"] > 0
         stream.synchronize()
         graph = torch.cuda.CUDAGraph()
         with torch.cuda.graph(graph, stream=stream):

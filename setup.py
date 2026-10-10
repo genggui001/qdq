@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import sys
 
@@ -10,14 +11,18 @@ from setuptools import setup
 
 ROOT = Path(__file__).resolve().parent
 PKG = ROOT / "src/qdq/flash_attn"
-extensions, commands = [], {}
+extensions, commands, options = [], {}, {}
 if os.environ.get("QDQ_BUILD_FLASH_ATTN") == "1":
     import torch
     import triton
     from torch.utils.cpp_extension import BuildExtension, CUDAExtension, CUDA_HOME
 
-    if sys.platform != "linux" or sys.version_info[:2] != (3, 12) or torch.__version__ != "2.9.1+cu128" or triton.__version__ != "3.5.1":
-        raise RuntimeError("Attention build requires Linux, Python 3.12, torch 2.9.1+cu128, triton 3.5.1")
+    compat = runpy.run_path(str(PKG / "_compat.py"))
+    compat["check_runtime"](sys.platform, sys.version_info, torch.__version__, triton.__version__)
+    # Python tags alone cannot distinguish the two CPython 3.12 Torch ABIs.
+    torch_tag = torch.__version__.split("+")[0].replace(".", "")
+    cuda_tag = torch.version.cuda.replace(".", "")
+    options["bdist_wheel"] = {"build_number": f"1torch{torch_tag}cu{cuda_tag}"}
     manifest = json.loads((PKG / "release_manifest.json").read_text())
     for relative, expected in manifest["vendored_source_sha256"].items():
         if hashlib.sha256((ROOT / relative).read_bytes()).hexdigest() != expected:
@@ -66,10 +71,12 @@ if os.environ.get("QDQ_BUILD_FLASH_ATTN") == "1":
                 path = Path(self.get_ext_fullpath(ext.name))
                 native_hashes[ext.name.rsplit(".", 1)[1]] = hashlib.sha256(path.read_bytes()).hexdigest()
             build = dict(build_mode="source", build_torch=torch.__version__,
+                         build_python=list(sys.version_info[:2]), build_triton=triton.__version__,
+                         build_cuda=torch.version.cuda,
                          cxx11_abi=torch._C._GLIBCXX_USE_CXX11_ABI, native_sha256=native_hashes,
                          nvcc_forward_flags=forward_flags, nvcc_backward_flags=backward_flags, sm=80)
             (dest / "build_manifest.json").write_text(json.dumps(build, indent=2) + "\n")
 
     commands["build_ext"] = AttentionBuild
 
-setup(ext_modules=extensions, cmdclass=commands, zip_safe=False)
+setup(ext_modules=extensions, cmdclass=commands, options=options, zip_safe=False)

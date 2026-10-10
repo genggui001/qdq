@@ -1,5 +1,5 @@
 {
-  "version": "1.1.0",
+  "version": "1.1.1",
   "baseline_commit": "4b7b06e0be16fc336511b8037bd6f7ae39e18c75",
   "cutlass_commit": "dc4817921edda44a549197ff3a9dcf5df0636e7b",
   "baseline_sources": {
@@ -26,16 +26,20 @@
     "bundled pinned assembler and package-specific default cache",
     "qdq.flash_attn namespace",
     "lazy public entrypoints",
-    "optional native build"
+    "optional native build",
+    "three separately built Python/Torch/CUDA environments",
+    "Triton 3.7.1 optimized assembler dispatch",
+    "native wheel/runtime ABI check"
   ],
   "attention_version": "1.0.0",
   "standalone_release_commit": "a1fdf8134690f10e69248f2c2e8cfae13d1d98e3",
   "package_sha256": {
     "__init__.py": "0a9eaf4c0432f854f5c98187e89f74147402af3e3a00dace5e8d99b625a9caed",
     "__main__.py": "e5bac4b5316f447742b5fb6be43927793cfbfa1a864863e32af95960567c41ff",
-    "_compiler.py": "6a1e95160102a01e8040ad3868feb2d3e20e803296fce5c894ee2e6007a808d8",
+    "_compat.py": "7394d2337520f1638ba68fd6db9697f8ecf4646accf0e188f88f34dca6d94dcf",
+    "_compiler.py": "a90d7f60e5ba03e9d1000e9703a3fd4f5a8213c31261742aabf1248e531de2a8",
     "_core.py": "ee649a83e0ed8f2975d2edfb323879edf2b55d0c34fa669945f47e580680c9c6",
-    "_runtime.py": "b6882aa7364e34d8aff885435c21f5edbd9b08f1358421821245d13901f7c94c",
+    "_runtime.py": "a54afc37295ff04d7efa306cdadd63a05fd5a4533fde5c34cff9a1cdcf196558",
     "_triton.py": "44dd4c5741ba40efde76df5a724a487f776095d41744858e12006d06de629592",
     "licenses/CUTLASS_LICENSE.txt": "80a7a18b73d41f64dd9ca881af35938f8de88b18c728703251f4c94d1299884d",
     "licenses/FlashAttention_LICENSE.txt": "8c9ccb96c065e706135b6cbad279b721da6156e51f3a5f27c6b3329af9416d73",
@@ -848,5 +852,28 @@
     "third_party/flash_attn/src/softmax.h": "77e70b8d0dbe72f459ced29199a554a0d1e0559cad2370a2e5b5f1fa5faf73f1",
     "third_party/flash_attn/src/static_switch.h": "52da74dec74f8b9a26ef34bf4a311950c28c0c77b73eab8b9a169f8e65ae1616",
     "third_party/flash_attn/src/utils.h": "abc6d4c73522af35f6c31be3938830b9474f620d7c8083168d80dab226a0fdc9"
-  }
+  },
+  "supported_runtimes": [
+    {
+      "python": "3.12",
+      "torch": "2.9.1+cu128",
+      "triton": "3.5.1",
+      "cuda": "12.8",
+      "sm": 80
+    },
+    {
+      "python": "3.10",
+      "torch": "2.13.0+cu129",
+      "triton": "3.7.1",
+      "cuda": "12.9",
+      "sm": 80
+    },
+    {
+      "python": "3.12",
+      "torch": "2.13.0+cu132",
+      "triton": "3.7.1",
+      "cuda": "13.2",
+      "sm": 80
+    }
+  ]
 }

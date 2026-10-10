@@ -7,15 +7,28 @@
 
 ## 安装完整 A100 版本
 
-验证环境：Linux x86_64、Python 3.12、PyTorch **2.9.1+cu128**、Triton **3.5.1**、
-A100 / SM80。普通 `pip install -e .` 或 `pip wheel .` 保持现有轻量安装，
+验证环境均为 Linux x86_64、A100 / SM80：
+
+| conda 环境 | Python | PyTorch | Triton | CUDA Toolkit |
+|---|---|---|---|---|
+| opencompass | 3.10 | 2.13.0+cu129 | 3.7.1 | 12.9 |
+| megatron-next-torch-29 | 3.12 | 2.9.1+cu128 | 3.5.1 | 12.8 |
+| ms-swift-cuda-132 | 3.12 | 2.13.0+cu132 | 3.7.1 | 13.2 |
+
+每个环境分别从同一份 C++/CUDA 源码编译四个 `.so`，不跨环境复用扩展。
+wheel 文件名中的 build tag 标识 Torch/CUDA；导入 Attention 前还会核对构建清单中的
+Python、Torch、Triton 和 C++ ABI，装错 wheel 会报明确错误。
+Triton 3.5.1 / 3.7.1 均保留原 PTXAS 优化路径和 PTX 8.7 / SM80 校验。
+
+普通 `pip install -e .` 或 `pip wheel .` 保持现有轻量安装，
 可以导入新接口，但调用 Attention 需要显式构建/安装其后端。
 `[flash-attn]` extra 只约束 Python 依赖，不会自行启用 CUDA 扩展构建。
 
 完整 wheel 包含四个 CUDA 扩展、固定的 NVIDIA PTXAS 13.3.33 及许可证：
 
 ```bash
-python -m pip install --no-deps qdq-1.1.0-cp312-cp312-linux_x86_64.whl
+# 例：megatron-next-torch-29 环境；另两个环境必须用各自生成的 wheel。
+python -m pip install --no-deps qdq-1.1.1-1torch291cu128-cp312-cp312-linux_x86_64.whl
 CUDA_VISIBLE_DEVICES=6 python -m qdq.flash_attn --check-cuda
 ```
 
@@ -23,7 +36,7 @@ CUDA_VISIBLE_DEVICES=6 python -m qdq.flash_attn --check-cuda
 应用应在启动 Python 前按实际设备分配设置。安装 wheel 不需要 nvcc；首次运行新形状
 仍需要 Triton JIT，应先 warmup 再计时或捕获 CUDA Graph。
 
-源码构建需要 CUDA 12.8 和 GCC 11。源码中附带了需要的 CUDA/CUTLASS 头文件。
+源码构建使用所在环境匹配的 CUDA Toolkit 和 GCC 11。源码中附带了需要的 CUDA/CUTLASS 头文件。
 PTXAS 使用显式路径传入，在构建时校验 SHA256 后复制进 wheel，安装后不依赖该路径：
 
 ```bash
@@ -37,7 +50,53 @@ python -m pip wheel . --no-deps --no-build-isolation -w dist
 可从已交付的独立 v1.0.0 包 `flash_attn_fp8_qdq/_tools/ptxas` 取得该工具；
 固定 SHA256 为 `7fdd01a4cf50e30746da98989c9272a907f491e6fd7fecfda14642e4375f88fb`。
 源码仓库不提交工具二进制，不会自动下载工具。源码归档重建也需要这个显式路径。
-开发安装将上面的最后一行改为 `python -m pip install -e . --no-deps --no-build-isolation`。
+全新 checkout 可以从 NVIDIA 官方 CUDA redistribution 归档取得它：
+
+```bash
+mkdir -p /tmp/qdq-ptxas-13.3.33
+cd /tmp/qdq-ptxas-13.3.33
+curl -fL -o cuda_nvcc.tar.xz \
+  https://developer.download.nvidia.com/compute/cuda/redist/cuda_nvcc/linux-x86_64/cuda_nvcc-linux-x86_64-13.3.33-archive.tar.xz
+echo '93b098bda4a562ebf3541523ce82adc43f106a81dcf28bcbf8f0d8e093d1c66f  cuda_nvcc.tar.xz' | sha256sum -c -
+tar -xf cuda_nvcc.tar.xz cuda_nvcc-linux-x86_64-13.3.33-archive/bin/ptxas
+export QDQ_FLASH_ATTN_PTXAS=/tmp/qdq-ptxas-13.3.33/cuda_nvcc-linux-x86_64-13.3.33-archive/bin/ptxas
+```
+
+这只提取固定 PTXAS，不替换三个环境中用于原生扩展编译的 nvcc。
+单环境开发安装时，把前面构建命令中的 `python -m pip wheel ...` 换为
+`python -m pip install -e . --no-deps --no-build-isolation`，保留其构建环境变量。
+三个环境使用不同编译产物；不要让它们共享同一个包含 `.so` 的 editable 源码目录。
+
+### 固定三个环境的一键构建
+
+项目提供 `scripts/build_three_envs.py`，默认使用 `~/miniconda3/envs/` 中的上述三个环境。
+脚本顺序执行：复制干净源码、调用各环境的 Python/nvcc 构建完整 wheel、隔离安装、执行全量测试和
+运行时自检。全量测试显式启用 Attention，出现失败或跳过均不通过验收。
+GPU 测试通过 `nvidia-smi --id=6` 取得物理卡 6 的 UUID，仅暴露该卡，测试进程加文件锁。
+
+```bash
+cd /mnt/nas/home/genggui/code/nvfp4
+
+# 编译三个环境并跑全部测试，产物按环境分目录保存。
+python3 scripts/build_three_envs.py --ptxas /path/to/ptxas-13.3.33
+
+# 完成上述验证后，自动安装进各自 conda 环境，再跑实际安装的全量测试。
+python3 scripts/build_three_envs.py --ptxas /path/to/ptxas-13.3.33 --install
+```
+
+本机已有 `src/qdq/flash_attn/_tools/ptxas` 时可省略 `--ptxas`；也可设置
+`QDQ_FLASH_ATTN_PTXAS`。脚本不下载编译器、不更换 Torch/Triton/CUDA。
+缺少 pytest 时仅把 pytest 8.4.2 及依赖放在测试产物目录，不写入训练环境。
+
+默认输出为 `dist/three-envs/<时间戳>/<环境名>/`，含 `dist/`、编译日志、测试日志、JUnit XML、
+独立缓存及安装目录；根目录的 `summary.json` 汇总每个阶段的结果。
+`--output-dir` 可指定一个尚不存在的目录，避免旧产物污染；失败环境不会阻止后续环境继续尝试，
+但脚本最终返回非零状态。`--install` 仅对通过隔离验证的环境执行安装。
+
+可选参数：`--env opencompass`（可重复）、`--conda-root ~/miniconda3`、`--max-jobs 2`、
+`--gpu-lock /path/to/shared.lock`。`--skip-tests` 只编译，不能和 `--install` 同用。
+`--cache-root /path/to/cache` 可以复用按环境隔离的 JIT 缓存，仍然从零编译四个原生扩展。
+普通单环境源码构建命令仍然有效，需使用该环境自己的 Python 和 CUDA_HOME。
 
 `python -m qdq.flash_attn` 校验源码/扩展/工具的哈希并显示实际加载路径，
 只有加 `--check-cuda` 才会检查 GPU。普通 `import qdq` 不加载 Attention 内核或扩展。
@@ -117,6 +176,8 @@ CUDA_VISIBLE_DEVICES=6 QDQ_TEST_FLASH_ATTN=1 python -m pytest tests -q
 
 性能和完整逐位对照在 `experiments/`，不属于 pip 公共 API。
 下面的冻结实验脚本仅允许本项目 A100 物理卡 6 的 UUID：
+它们依赖旧的独立 v1.0.0 包，需要在 `megatron-next-torch-29` 中执行。
+三个部署环境的完整构建和 pytest 验收使用前述 `scripts/build_three_envs.py`。
 
 ```bash
 export CUDA_VISIBLE_DEVICES=GPU-bf853058-3fc4-6484-e2e2-c5a4e53e12ab
@@ -133,3 +194,14 @@ varlen、32K/64K、D256 Q193/K271 amp64 压力输入。使用相同输入和给�
 
 迁移保留 Tensor 返回值；`QDQResult` 仍用于原有单张量量化接口。
 量化尺度计算、TP 通信和校准由调用方负责。Attention 输出不会继承 Q 的 `main_grad`。
+
+## 1.1.1 三环境兼容验收
+
+2026-10-10，三个表列环境分别从源码编译四个原生扩展，各自通过全部 132 项 pytest，
+没有跳过 Attention。新增检查覆盖误装其他 Python/Torch/Triton/C++ ABI 的 wheel，
+以及 D128 dQ 和 D256 dK/dV 优化编译路径的 CUDA Graph 反向。
+
+三个环境分别用相同输入对照旧 A100 推荐版的 28 个案例，输出、LSE、dQ、dK、dV
+共 140 个完整张量均逐位一致；覆盖 32K/64K、D256、高幅值和近常量输入。
+这验证跨环境兼容性，不改变上文列出的相对 FA3/FP64 的已知误差。
+此次 C++/CUDA 内核、Triton 内核和 autograd 算术源码保持不变。

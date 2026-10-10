@@ -1,0 +1,9 @@
+include README.md pyproject.toml setup.py third_party/README.md
+recursive-include src/qdq *.py *.json *.typed *.txt
+recursive-include csrc *.h *.hpp *.cuh *.cpp *.cu *.inl
+recursive-include third_party *.h *.hpp *.cuh *.cpp *.cu *.inl *LICENSE*
+recursive-include docs *.md
+recursive-include tests *.py
+recursive-include experiments *.py *.json *.md
+recursive-exclude * __pycache__ *.pyc *.so
+exclude src/qdq/flash_attn/build_manifest.json

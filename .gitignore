@@ -5,3 +5,8 @@ __pycache__/
 build/
 dist/
 *.egg-info/
+
+# Generated optional attention build assets
+*.so
+src/qdq/flash_attn/_tools/
+src/qdq/flash_attn/build_manifest.json

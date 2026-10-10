@@ -2,7 +2,7 @@
 
 `qdq` 是一个可扩展的 PyTorch Quantize-Dequantize 模拟库，用于训练、精度
 分析和硬件算子对比。目前包含 scaled FP8 E4M3、OCP MXFP4、NVFP4 1×16 和
-group-wise INT4 QDQ；以后可以在独立子包中加入其他格式，而不需要改变已有实现
+group-wise INT4 QDQ，以及 A100 FlashAttention FP8 QDQ；以后可以在独立子包中加入其他格式，而不需要改变已有实现
 和接口。
 
 NVFP4 的推荐导入方式：
@@ -25,6 +25,12 @@ src/
 │   ├── __init__.py
 │   ├── _result.py
 │   ├── py.typed
+│   ├── flash_attn/          # 可选 A100 Attention 后端
+│   │   ├── __init__.py
+│   │   ├── _core.py
+│   │   ├── _triton.py
+│   │   ├── _compiler.py
+│   │   └── _runtime.py
 │   ├── fp8_e4m3/
 │   │   ├── __init__.py
 │   │   └── _core.py
@@ -67,6 +73,24 @@ pip install -e .
 ```bash
 pip wheel . --no-deps -w dist
 ```
+
+## FlashAttention FP8 QDQ
+
+推荐版 Attention 作为独立子包提供，也支持从 `qdq` 顶层导入：
+
+```python
+from qdq.flash_attn import flash_attn_func_fp8_qdq, flash_attn_varlen_func_fp8_qdq
+
+out = flash_attn_func_fp8_qdq(
+    q, k, v, causal=True,
+    query_scale=query_scale, key_scale=key_scale, value_scale=value_scale,
+)
+```
+
+输入为原始 BF16 QKV，三个 scale 是同卡单元素 FP32 的 `amax/448`。
+算子内部模拟 QKV/P E4M3 量化并支持 STE backward。
+普通安装不构建其 CUDA 后端；完整安装、varlen 示例、支持范围与已知精度限制见
+[Attention 使用说明](docs/flash_attn.md)。原有四个量化算子的安装与接口继续保留。
 
 ## 使用
 

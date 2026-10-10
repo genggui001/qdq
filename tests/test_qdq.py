@@ -56,6 +56,9 @@ def test_public_api_exports_generic_ste():
         "fake_int4_quantization_ste",
         "fake_mxfp4_quantization_ste",
         "fake_nvfp4_quantization_ste",
+        "flash_attn",
+        "flash_attn_func_fp8_qdq",
+        "flash_attn_varlen_func_fp8_qdq",
     ]
     assert qdq.fp8_e4m3.__all__ == ["fake_fp8_e4m3_quantization_ste"]
     assert qdq.int4.__all__ == ["fake_int4_quantization_ste"]

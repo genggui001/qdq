@@ -133,3 +133,9 @@ python experiments/export_expert_global_amax.py \
 - `results/`：已有实验 JSON/Markdown 输出。
 - `artifacts/`：旧的归档产物。
 - `requirements-rtx5090.txt`：RTX 5090/CUDA 13 原生实验依赖。
+
+## FlashAttention FP8 QDQ 接入回归
+
+`validate_flash_attn_fp8_qdq.py` 对照冻结的独立推荐版检查输出与梯度；
+`benchmark_flash_attn_fp8_qdq.py` 使用同一套输入做配对计时。
+运行方式、GPU 约束和计时口径见 [Attention 文档](../docs/flash_attn.md)。

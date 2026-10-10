@@ -1,0 +1,112 @@
+"""Installation, independent STE, layout and CUDA Graph release checks."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+import pytest
+import torch
+
+import qdq
+import qdq.flash_attn as fa
+from qdq.flash_attn._runtime import runtime_info
+
+pytestmark = pytest.mark.skipif(
+    os.environ.get("QDQ_TEST_FLASH_ATTN") != "1",
+    reason="opt-in A100 backend tests: set QDQ_TEST_FLASH_ATTN=1",
+)
+
+
+def scales(xs):
+    return dict(zip(("query_scale", "key_scale", "value_scale"),
+                    [(x.detach().abs().amax().float() / 448).clamp_min(torch.finfo(torch.float32).tiny) for x in xs]))
+
+
+def test_import_without_gpu_or_flash_attn():
+    code = "import sys, torch; import qdq.flash_attn; assert 'flash_attn' not in sys.modules; assert not torch.cuda.is_initialized()"
+    subprocess.run([sys.executable, "-c", code], check=True,
+                   env=dict(os.environ, CUDA_VISIBLE_DEVICES="",
+                            PYTHONPATH=str(Path(qdq.__file__).resolve().parent.parent) + os.pathsep + os.environ.get("PYTHONPATH", "")))
+
+
+def test_installed_manifest():
+    assert runtime_info(verify_hashes=True, check_cuda=True)["hashes_verified"]
+
+
+def test_reject_experimental_mode():
+    x = torch.empty(1, 0, 1, 64, device="cuda", dtype=torch.bfloat16)
+    s = torch.ones((), device="cuda", dtype=torch.float32)
+    with pytest.raises(ValueError, match="fa3"):
+        fa.flash_attn_func_fp8_qdq(x, x, x, query_scale=s, key_scale=s, value_scale=s, qdq_mode="fast")
+
+
+def test_independent_single_tile_ste():
+    torch.manual_seed(209101)
+    xs = [torch.randn(1, n, h, 64, device="cuda", dtype=torch.bfloat16, requires_grad=True)
+          for n, h in [(37, 4), (71, 2), (71, 2)]]
+    opts = scales(xs)
+    y = fa.flash_attn_func_fp8_qdq(*xs, **opts)
+    dy = torch.randn_like(y)
+    actual = torch.autograd.grad(y, xs, dy)
+    # Entire K fits one FA3 logical tile. Quantization uses Torch's FP8
+    # conversion; FP64 matmuls/reductions independently express identity STE.
+    ref_xs = [x.detach().double().requires_grad_() for x in xs]
+    codes = []
+    for x, s in zip(ref_xs, opts.values()):
+        z = x / s.double()
+        rounded = z.clamp(-448, 448).float().to(torch.float8_e4m3fn).double()
+        codes.append((z + (rounded - z).detach()).transpose(1, 2))
+    q, k, v = codes
+    k, v = [x.repeat_interleave(2, dim=1) for x in (k, v)]
+    score = (q @ k.transpose(-1, -2)) * opts["query_scale"].double() * opts["key_scale"].double() / 8
+    prob = (score - score.amax(-1, keepdim=True).detach()).exp() * 256
+    rounded = prob.float().to(torch.float8_e4m3fn).double()
+    pq = prob + (rounded - prob).detach()
+    ref = ((pq @ v) / prob.sum(-1, keepdim=True) * opts["value_scale"].double()).transpose(1, 2)
+    expected = torch.autograd.grad(ref, ref_xs, dy.double())
+    for a, b in zip([y, *actual], [ref, *expected]):
+        err = (a.double() - b).norm() / b.norm()
+        assert err < 0.01, err.item()
+
+
+@pytest.mark.parametrize("d", [64, 128, 256])
+def test_dense_varlen_and_auxiliary(d):
+    torch.manual_seed(209200 + d)
+    xs = [torch.randn(1, n, h, d, device="cuda", dtype=torch.bfloat16, requires_grad=True)
+          for n, h in [(193, 8), (271, 2), (271, 2)]]
+    opts = dict(scales(xs), causal=True, return_attn_probs=True)
+    dense = fa.flash_attn_func_fp8_qdq(*xs, **opts)
+    cq = torch.tensor([0, 0, 193], device="cuda", dtype=torch.int32)
+    ck = torch.tensor([0, 0, 271], device="cuda", dtype=torch.int32)
+    packed = fa.flash_attn_varlen_func_fp8_qdq(*[x.flatten(0, 1) for x in xs], cq, ck, 193, 271, **opts)
+    torch.testing.assert_close(dense[0].flatten(0, 1), packed[0], rtol=0, atol=0)
+    assert dense[1].dtype == packed[1].dtype == torch.float32
+    assert dense[2].numel() == packed[2].numel() == 0
+    dy = torch.randn_like(dense[0])
+    dg = torch.autograd.grad(dense[0], xs, dy)
+    vg = torch.autograd.grad(packed[0], xs, dy.flatten(0, 1))
+    for a, b in zip(dg, vg):
+        torch.testing.assert_close(a, b, rtol=0, atol=0)
+
+
+def test_cuda_graph_backward():
+    torch.manual_seed(209303)
+    stream = torch.cuda.Stream()
+    with torch.cuda.stream(stream):
+        xs = [torch.randn(1, n, h, 128, device="cuda", dtype=torch.bfloat16, requires_grad=True)
+              for n, h in [(4096, 16), (4113, 4), (4113, 4)]]
+        opts = dict(scales(xs), causal=True)
+        dy = torch.randn_like(xs[0])
+        def run():
+            y = fa.flash_attn_func_fp8_qdq(*xs, **opts)
+            return y, *torch.autograd.grad(y, xs, dy)
+        expected = run()
+        stream.synchronize()
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph, stream=stream):
+            captured = run()
+        graph.replay()
+        graph.replay()
+    stream.synchronize()
+    for a, b in zip(captured, expected):
+        torch.testing.assert_close(a, b, rtol=0, atol=0)

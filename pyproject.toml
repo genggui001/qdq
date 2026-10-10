@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "qdq"
-version = "1.0.0"
+version = "1.1.0"
 description = "Extensible PyTorch quantize-dequantize simulation operators with STE"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -23,15 +23,18 @@ classifiers = [
 
 [project.optional-dependencies]
 test = ["pytest>=8"]
+flash-attn = ["torch==2.9.1", "triton==3.5.1"]
 
 [tool.setuptools]
 package-dir = {"" = "src"}
+include-package-data = false
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.setuptools.package-data]
 qdq = ["py.typed"]
+"qdq.flash_attn" = ["release_manifest.json", "licenses/*.txt"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

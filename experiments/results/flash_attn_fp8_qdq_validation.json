@@ -1,0 +1,356 @@
+{
+  "runtime": {
+    "version": "1.1.0",
+    "attention_version": "1.0.0",
+    "baseline_commit": "4b7b06e0be16fc336511b8037bd6f7ae39e18c75",
+    "package_dir": "/mnt/nas/home/genggui/code/flash-attention-fp8-qdq-artifacts/continuous-optimization/210_qdq_integration/installed/qdq/flash_attn",
+    "build_mode": "source",
+    "torch": "2.9.1+cu128",
+    "triton": "3.5.1",
+    "ptxas": "/mnt/nas/home/genggui/code/flash-attention-fp8-qdq-artifacts/continuous-optimization/210_qdq_integration/installed/qdq/flash_attn/_tools/ptxas",
+    "mode": "fa3",
+    "backend": "auto",
+    "native_modules": {
+      "_fp8_qdq_sm80": "/mnt/nas/home/genggui/code/flash-attention-fp8-qdq-artifacts/continuous-optimization/210_qdq_integration/installed/qdq/flash_attn/_fp8_qdq_sm80.cpython-312-x86_64-linux-gnu.so",
+      "_fp8_qdq_sm80_d256": "/mnt/nas/home/genggui/code/flash-attention-fp8-qdq-artifacts/continuous-optimization/210_qdq_integration/installed/qdq/flash_attn/_fp8_qdq_sm80_d256.cpython-312-x86_64-linux-gnu.so",
+      "_fp8_qdq_sm80_dkv": "/mnt/nas/home/genggui/code/flash-attention-fp8-qdq-artifacts/continuous-optimization/210_qdq_integration/installed/qdq/flash_attn/_fp8_qdq_sm80_dkv.cpython-312-x86_64-linux-gnu.so",
+      "_fp8_qdq_sm80_dkv_batch": "/mnt/nas/home/genggui/code/flash-attention-fp8-qdq-artifacts/continuous-optimization/210_qdq_integration/installed/qdq/flash_attn/_fp8_qdq_sm80_dkv_batch.cpython-312-x86_64-linux-gnu.so"
+    },
+    "cache": "/mnt/nas/home/genggui/.cache/qdq/flash_attn/mma_v1",
+    "hashes_verified": true,
+    "gpu": {
+      "device": 0,
+      "name": "NVIDIA A100-SXM4-80GB",
+      "capability": [
+        8,
+        0
+      ]
+    }
+  },
+  "kernel_and_autograd_ast_identical": true,
+  "functional": [
+    {
+      "name": "dense1024",
+      "seed": 4091000,
+      "bitwise_equal": {
+        "output": true,
+        "lse": true,
+        "dq": true,
+        "dk": true,
+        "dv": true
+      }
+    },
+    {
+      "name": "var1024",
+      "seed": 4091001,
+      "bitwise_equal": {
+        "output": true,
+        "lse": true,
+        "dq": true,
+        "dk": true,
+        "dv": true
+      }
+    },
+    {
+      "name": "dense4096",
+      "seed": 4091002,
+      "bitwise_equal": {
+        "output": true,
+        "lse": true,
+        "dq": true,
+        "dk": true,
+        "dv": true
+      }
+    },
+    {
+      "name": "var4096",
+      "seed": 4091003,
+      "bitwise_equal": {
+        "output": true,
+        "lse": true,
+        "dq": true,
+        "dk": true,
+        "dv": true
+      }
+    },
+    {
+      "name": "dense8192",
+      "seed": 4091004,
+      "bitwise_equal": {
+        "output": true,
+        "lse": true,
+        "dq": true,
+        "dk": true,
+        "dv": true
+      }
+    },
+    {
+      "name": "var8192",
+      "seed": 4091005,
+      "bitwise_equal": {
+        "output": true,
+        "lse": true,
+        "dq": true,
+        "dk": true,
+        "dv": true
+      }
+    },
+    {
+      "name": "dense32768",
+      "seed": 4091006,
+      "bitwise_equal": {
+        "output": true,
+        "lse": true,
+        "dq": true,
+        "dk": true,
+        "dv": true
+      }
+    },
+    {
+      "name": "var32768",
+      "seed": 4091007,
+      "bitwise_equal": {
+        "output": true,
+        "lse": true,
+        "dq": true,
+        "dk": true,
+        "dv": true
+      }
+    },
+    {
+      "name": "dense65536",
+      "seed": 4091008,
+      "bitwise_equal": {
+        "output": true,
+        "lse": true,
+        "dq": true,
+        "dk": true,
+        "dv": true
+      }
+    },
+    {
+      "name": "var65536",
+      "seed": 4091009,
+      "bitwise_equal": {
+        "output": true,
+        "lse": true,
+        "dq": true,
+        "dk": true,
+        "dv": true
+      }
+    },
+    {
+      "name": "d64_dense4096",
+      "seed": 4091010,
+      "bitwise_equal": {
+        "output": true,
+        "lse": true,
+        "dq": true,
+        "dk": true,
+        "dv": true
+      }
+    },
+    {
+      "name": "d256_dense4096",
+      "seed": 4091011,
+      "bitwise_equal": {
+        "output": true,
+        "lse": true,
+        "dq": true,
+        "dk": true,
+        "dv": true
+      }
+    },
+    {
+      "name": "d256_var32768",
+      "seed": 4091012,
+      "bitwise_equal": {
+        "output": true,
+        "lse": true,
+        "dq": true,
+        "dk": true,
+        "dv": true
+      }
+    },
+    {
+      "name": "d256_var65536",
+      "seed": 4091013,
+      "bitwise_equal": {
+        "output": true,
+        "lse": true,
+        "dq": true,
+        "dk": true,
+        "dv": true
+      }
+    },
+    {
+      "name": "mha_dense4096",
+      "seed": 4091014,
+      "bitwise_equal": {
+        "output": true,
+        "lse": true,
+        "dq": true,
+        "dk": true,
+        "dv": true
+      }
+    },
+    {
+      "name": "mqa_dense4096",
+      "seed": 4091015,
+      "bitwise_equal": {
+        "output": true,
+        "lse": true,
+        "dq": true,
+        "dk": true,
+        "dv": true
+      }
+    },
+    {
+      "name": "noncausal_dense4096",
+      "seed": 4091016,
+      "bitwise_equal": {
+        "output": true,
+        "lse": true,
+        "dq": true,
+        "dk": true,
+        "dv": true
+      }
+    },
+    {
+      "name": "var_mixed32k_empty",
+      "seed": 4091017,
+      "bitwise_equal": {
+        "output": true,
+        "lse": true,
+        "dq": true,
+        "dk": true,
+        "dv": true
+      }
+    },
+    {
+      "name": "var_mixed64k",
+      "seed": 4091018,
+      "bitwise_equal": {
+        "output": true,
+        "lse": true,
+        "dq": true,
+        "dk": true,
+        "dv": true
+      }
+    },
+    {
+      "name": "dense_b2_8192",
+      "seed": 4091019,
+      "bitwise_equal": {
+        "output": true,
+        "lse": true,
+        "dq": true,
+        "dk": true,
+        "dv": true
+      }
+    },
+    {
+      "name": "custom_scale_dense4096",
+      "seed": 4091020,
+      "bitwise_equal": {
+        "output": true,
+        "lse": true,
+        "dq": true,
+        "dk": true,
+        "dv": true
+      }
+    },
+    {
+      "name": "local_softcap_var8192",
+      "seed": 4091021,
+      "bitwise_equal": {
+        "output": true,
+        "lse": true,
+        "dq": true,
+        "dk": true,
+        "dv": true
+      }
+    },
+    {
+      "name": "d96_dense1024",
+      "seed": 4091022,
+      "bitwise_equal": {
+        "output": true,
+        "lse": true,
+        "dq": true,
+        "dk": true,
+        "dv": true
+      }
+    },
+    {
+      "name": "d192_var1024",
+      "seed": 4091023,
+      "bitwise_equal": {
+        "output": true,
+        "lse": true,
+        "dq": true,
+        "dk": true,
+        "dv": true
+      }
+    },
+    {
+      "name": "d256_q193_k271_amp64",
+      "seed": 4091024,
+      "bitwise_equal": {
+        "output": true,
+        "lse": true,
+        "dq": true,
+        "dk": true,
+        "dv": true
+      }
+    },
+    {
+      "name": "var32768_amp64",
+      "seed": 4091025,
+      "bitwise_equal": {
+        "output": true,
+        "lse": true,
+        "dq": true,
+        "dk": true,
+        "dv": true
+      }
+    },
+    {
+      "name": "var65536_amp64",
+      "seed": 4091026,
+      "bitwise_equal": {
+        "output": true,
+        "lse": true,
+        "dq": true,
+        "dk": true,
+        "dv": true
+      }
+    },
+    {
+      "name": "var65536_nearconstant",
+      "seed": 4091027,
+      "bitwise_equal": {
+        "output": true,
+        "lse": true,
+        "dq": true,
+        "dk": true,
+        "dv": true
+      }
+    }
+  ],
+  "timing": [],
+  "functional_passed": 28,
+  "compiler_stats": {
+    "dq": {
+      "compiles": 10,
+      "disk_hits": 1,
+      "loads": 11
+    },
+    "dkv": {
+      "compiles": 3,
+      "disk_hits": 1,
+      "loads": 4
+    }
+  },
+  "completed": true
+}

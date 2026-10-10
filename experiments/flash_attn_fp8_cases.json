@@ -1,0 +1,406 @@
+{
+  "speed": [
+    {
+      "name": "dense1024",
+      "qlens": [
+        1024
+      ],
+      "klens": [
+        1041
+      ],
+      "varlen": false,
+      "d": 128,
+      "hq": 16,
+      "hk": 4,
+      "causal": true,
+      "family": "normal",
+      "options": {}
+    },
+    {
+      "name": "var1024",
+      "qlens": [
+        1024
+      ],
+      "klens": [
+        1041
+      ],
+      "varlen": true,
+      "d": 128,
+      "hq": 16,
+      "hk": 4,
+      "causal": true,
+      "family": "normal",
+      "options": {}
+    },
+    {
+      "name": "dense4096",
+      "qlens": [
+        4096
+      ],
+      "klens": [
+        4113
+      ],
+      "varlen": false,
+      "d": 128,
+      "hq": 16,
+      "hk": 4,
+      "causal": true,
+      "family": "normal",
+      "options": {}
+    },
+    {
+      "name": "var4096",
+      "qlens": [
+        4096
+      ],
+      "klens": [
+        4113
+      ],
+      "varlen": true,
+      "d": 128,
+      "hq": 16,
+      "hk": 4,
+      "causal": true,
+      "family": "normal",
+      "options": {}
+    },
+    {
+      "name": "dense8192",
+      "qlens": [
+        8192
+      ],
+      "klens": [
+        8209
+      ],
+      "varlen": false,
+      "d": 128,
+      "hq": 16,
+      "hk": 4,
+      "causal": true,
+      "family": "normal",
+      "options": {}
+    },
+    {
+      "name": "var8192",
+      "qlens": [
+        8192
+      ],
+      "klens": [
+        8209
+      ],
+      "varlen": true,
+      "d": 128,
+      "hq": 16,
+      "hk": 4,
+      "causal": true,
+      "family": "normal",
+      "options": {}
+    },
+    {
+      "name": "dense32768",
+      "qlens": [
+        32768
+      ],
+      "klens": [
+        32785
+      ],
+      "varlen": false,
+      "d": 128,
+      "hq": 16,
+      "hk": 4,
+      "causal": true,
+      "family": "normal",
+      "options": {}
+    },
+    {
+      "name": "var32768",
+      "qlens": [
+        32768
+      ],
+      "klens": [
+        32785
+      ],
+      "varlen": true,
+      "d": 128,
+      "hq": 16,
+      "hk": 4,
+      "causal": true,
+      "family": "normal",
+      "options": {}
+    },
+    {
+      "name": "dense65536",
+      "qlens": [
+        65536
+      ],
+      "klens": [
+        65553
+      ],
+      "varlen": false,
+      "d": 128,
+      "hq": 16,
+      "hk": 4,
+      "causal": true,
+      "family": "normal",
+      "options": {}
+    },
+    {
+      "name": "var65536",
+      "qlens": [
+        65536
+      ],
+      "klens": [
+        65553
+      ],
+      "varlen": true,
+      "d": 128,
+      "hq": 16,
+      "hk": 4,
+      "causal": true,
+      "family": "normal",
+      "options": {}
+    },
+    {
+      "name": "d64_dense4096",
+      "qlens": [
+        4096
+      ],
+      "klens": [
+        4113
+      ],
+      "varlen": false,
+      "d": 64,
+      "hq": 16,
+      "hk": 4,
+      "causal": true,
+      "family": "normal",
+      "options": {}
+    },
+    {
+      "name": "d256_dense4096",
+      "qlens": [
+        4096
+      ],
+      "klens": [
+        4113
+      ],
+      "varlen": false,
+      "d": 256,
+      "hq": 16,
+      "hk": 4,
+      "causal": true,
+      "family": "normal",
+      "options": {}
+    },
+    {
+      "name": "d256_var32768",
+      "qlens": [
+        32768
+      ],
+      "klens": [
+        32785
+      ],
+      "varlen": true,
+      "d": 256,
+      "hq": 16,
+      "hk": 4,
+      "causal": true,
+      "family": "normal",
+      "options": {}
+    },
+    {
+      "name": "d256_var65536",
+      "qlens": [
+        65536
+      ],
+      "klens": [
+        65553
+      ],
+      "varlen": true,
+      "d": 256,
+      "hq": 16,
+      "hk": 4,
+      "causal": true,
+      "family": "normal",
+      "options": {}
+    },
+    {
+      "name": "mha_dense4096",
+      "qlens": [
+        4096
+      ],
+      "klens": [
+        4113
+      ],
+      "varlen": false,
+      "d": 128,
+      "hq": 8,
+      "hk": 8,
+      "causal": true,
+      "family": "normal",
+      "options": {}
+    },
+    {
+      "name": "mqa_dense4096",
+      "qlens": [
+        4096
+      ],
+      "klens": [
+        4113
+      ],
+      "varlen": false,
+      "d": 128,
+      "hq": 16,
+      "hk": 1,
+      "causal": true,
+      "family": "normal",
+      "options": {}
+    },
+    {
+      "name": "noncausal_dense4096",
+      "qlens": [
+        4096
+      ],
+      "klens": [
+        4113
+      ],
+      "varlen": false,
+      "d": 128,
+      "hq": 16,
+      "hk": 4,
+      "causal": false,
+      "family": "normal",
+      "options": {}
+    },
+    {
+      "name": "var_mixed32k_empty",
+      "qlens": [
+        0,
+        1024,
+        8192,
+        32768
+      ],
+      "klens": [
+        64,
+        0,
+        8209,
+        32785
+      ],
+      "varlen": true,
+      "d": 128,
+      "hq": 16,
+      "hk": 4,
+      "causal": true,
+      "family": "normal",
+      "options": {}
+    },
+    {
+      "name": "var_mixed64k",
+      "qlens": [
+        4096,
+        65536
+      ],
+      "klens": [
+        4113,
+        65553
+      ],
+      "varlen": true,
+      "d": 128,
+      "hq": 16,
+      "hk": 4,
+      "causal": true,
+      "family": "normal",
+      "options": {}
+    },
+    {
+      "name": "dense_b2_8192",
+      "qlens": [
+        8192,
+        8192
+      ],
+      "klens": [
+        8209,
+        8209
+      ],
+      "varlen": false,
+      "d": 128,
+      "hq": 16,
+      "hk": 4,
+      "causal": true,
+      "family": "normal",
+      "options": {}
+    },
+    {
+      "name": "custom_scale_dense4096",
+      "qlens": [
+        4096
+      ],
+      "klens": [
+        4113
+      ],
+      "varlen": false,
+      "d": 128,
+      "hq": 16,
+      "hk": 4,
+      "causal": true,
+      "family": "normal",
+      "options": {
+        "softmax_scale": 0.125
+      }
+    },
+    {
+      "name": "local_softcap_var8192",
+      "qlens": [
+        8192
+      ],
+      "klens": [
+        8209
+      ],
+      "varlen": true,
+      "d": 128,
+      "hq": 16,
+      "hk": 4,
+      "causal": true,
+      "family": "normal",
+      "options": {
+        "window_size": [
+          1024,
+          0
+        ],
+        "softcap": 4.0
+      }
+    },
+    {
+      "name": "d96_dense1024",
+      "qlens": [
+        1024
+      ],
+      "klens": [
+        1041
+      ],
+      "varlen": false,
+      "d": 96,
+      "hq": 16,
+      "hk": 4,
+      "causal": true,
+      "family": "normal",
+      "options": {}
+    },
+    {
+      "name": "d192_var1024",
+      "qlens": [
+        1024
+      ],
+      "klens": [
+        1041
+      ],
+      "varlen": true,
+      "d": 192,
+      "hq": 16,
+      "hk": 4,
+      "causal": true,
+      "family": "normal",
+      "options": {}
+    }
+  ]
+}

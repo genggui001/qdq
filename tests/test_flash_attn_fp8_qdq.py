@@ -115,7 +115,11 @@ def test_cuda_graph_backward(d):
         torch.testing.assert_close(a, b, rtol=0, atol=0)
 
 
-@pytest.mark.parametrize("d,logical_k", [(64,160),(192,160),(256,128)])
+# Cover zero-filled padded columns against an independent FP64 STE reference.
+@pytest.mark.parametrize("d,logical_k", [
+    (8,160),(24,160),(48,160),(64,160),(72,128),(96,128),
+    (120,224),(136,160),(160,160),(192,160),(224,128),(248,128),(256,128),
+])
 def test_independent_multitile_ste(d,logical_k):
     torch.manual_seed(213800+d)
     xs=[torch.randn(1,n,h,d,device="cuda",dtype=torch.bfloat16,requires_grad=True)

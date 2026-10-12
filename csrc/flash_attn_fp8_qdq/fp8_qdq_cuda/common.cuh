@@ -64,8 +64,28 @@ __device__ __forceinline__ bool keep(const QdqCudaParams& p,int h,int m,int n) {
     uint32_t magnitude=(c0&0x80000000u)?~c0:c0;
     return __fmul_rn(float(magnitude),4.6566127342e-10f)>=p.dropout;
 }
-template<int R,int C,int Threads>
+template<int R,int C,int Threads,bool Padded>
 __device__ __forceinline__ void stage(BF* dst,const BF* src,int row0,int length,int heads,int h,int d) {
+    // Both variants are built ahead of time; only head dimension selects them.
+    // Preserve the existing full-dimension instruction path without column masks.
+    if constexpr(Padded) {
+    if((d&7)==0 && ((uintptr_t)src&15u)==0) {
+        #pragma unroll
+        for(int i=threadIdx.x*8;i<R*C;i+=Threads*8) {
+            unsigned row=unsigned(i)/C,col=unsigned(i)%C;
+            unsigned sm=unsigned(__cvta_generic_to_shared(dst+Mat<R,C>{}(row,col)));
+            const BF* g=src+((int64_t)(row0+row)*heads+h)*d+col;
+            int bytes=row0+row<length&&col<d?16:0;
+            asm volatile("cp.async.cg.shared.global [%0],[%1],16,%2;"::"r"(sm),"l"(g),"r"(bytes):"memory");
+        }
+    } else {
+        #pragma unroll
+        for(int i=threadIdx.x;i<R*C;i+=Threads) {
+            unsigned row=unsigned(i)/C,col=unsigned(i)%C;
+            dst[Mat<R,C>{}(row,col)]=(row0+row<length&&col<d)?src[((int64_t)(row0+row)*heads+h)*d+col]:BF(0.f);
+        }
+    }
+    } else {
     if(d==C && ((uintptr_t)src&15u)==0) {
         #pragma unroll
         for(int i=threadIdx.x*8;i<R*C;i+=Threads*8) {
@@ -81,6 +101,7 @@ __device__ __forceinline__ void stage(BF* dst,const BF* src,int row0,int length,
             unsigned row=unsigned(i)/C,col=unsigned(i)%C;
             dst[Mat<R,C>{}(row,col)]=(row0+row<length&&col<d)?src[((int64_t)(row0+row)*heads+h)*d+col]:BF(0.f);
         }
+    }
     }
 }
 __device__ __forceinline__ void wait_copy(){asm volatile("cp.async.commit_group; cp.async.wait_group 0;":::"memory");__syncthreads();}

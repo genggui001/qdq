@@ -1,7 +1,7 @@
 #include "common.cuh"
 using namespace qdq_cuda;
 
-template<int BD,bool Extras>
+template<int BD,bool Extras,bool Padded>
 __global__ __launch_bounds__(128) void fwd_kernel(QdqCudaParams p) {
     constexpr int BM=32;
     int qs,ks,qn,kn,b=blockIdx.z,h=blockIdx.y,kh=h/(p.hq/p.hk);
@@ -22,7 +22,7 @@ __global__ __launch_bounds__(128) void fwd_kernel(QdqCudaParams p) {
     auto ca=make_tiled_copy_A(NormalCopy{},cons);auto cb=make_tiled_copy_B(TransCopy{},cons);
     auto out=make_tensor<float>(shape(cc));clear(out);
     if(threadIdx.x<BM)state[threadIdx.x]=make_float4(-CUDART_INF_F,0.f,0.f,0.f);
-    stage<BM,BD,128>(sq,Q,mbase,qn,p.hq,h,p.d);wait_copy();
+    stage<BM,BD,128,Padded>(sq,Q,mbase,qn,p.hq,h,p.d);wait_copy();
     float alpha=__fmul_rn(__fmul_rn(*p.qs,*p.ks),p.scale),vs=*p.vs;
     float slope=Extras&&p.slopes?p.slopes[b*p.slope_batch+h]:0.f;
     int end=p.causal?min(kn,max(0,mbase+BM+kn-qn)):kn;
@@ -30,7 +30,7 @@ __global__ __launch_bounds__(128) void fwd_kernel(QdqCudaParams p) {
         // Materialize just one logical FP8 tile, shared only inside this CTA.
         for(int sub=0;sub<(p.ln+63)/64;++sub) {
             int nbase=tile*p.ln+sub*64;
-            stage<64,BD,128>(sk,K,nbase,min(kn,(tile+1)*p.ln),p.hk,kh,p.d);wait_copy();
+            stage<64,BD,128,Padded>(sk,K,nbase,min(kn,(tile+1)*p.ln),p.hk,kh,p.d);wait_copy();
             auto acc=make_tensor<float>(shape(pc));clear(acc);stream_ss(prod,pa,pb,sQ,sK,acc);
             #pragma unroll
             for(int i=0;i<size(acc);++i) {
@@ -86,7 +86,7 @@ __global__ __launch_bounds__(128) void fwd_kernel(QdqCudaParams p) {
             for(int i=threadIdx.x;i<BM*64;i+=128) {
                 int r=i/64,c=i%64;sp[Mat<BM,64>{}(r,c)]=BF(sub*64+c<p.ln?scores[r*256+sub*64+c]:0.f);
             }
-            stage<64,BD,128>(sv,V,tile*p.ln+sub*64,min(kn,(tile+1)*p.ln),p.hk,kh,p.d);wait_copy();
+            stage<64,BD,128,Padded>(sv,V,tile*p.ln+sub*64,min(kn,(tile+1)*p.ln),p.hk,kh,p.d);wait_copy();
             stream_ss(cons,ca,cb,sP,sVt,out);__syncthreads();
         }
     }
@@ -105,15 +105,15 @@ __global__ __launch_bounds__(128) void fwd_kernel(QdqCudaParams p) {
         p.lse[(int64_t)h*p.tq+qs+mbase+threadIdx.x]=f.y>0?__fsub_rn(__fadd_rn(f.x,lg2(f.y)),8.f):-CUDART_INF_F;
     }
 }
-template<int BD,bool Extras>
+template<int BD,bool Extras,bool Padded>
 cudaError_t launch_fwd(const QdqCudaParams& p,cudaStream_t s) {
     constexpr int smem=2*(32*BD+2*64*BD+32*64)+32*256*4+32*16;
-    auto fn=fwd_kernel<BD,Extras>;auto err=cudaFuncSetAttribute(fn,cudaFuncAttributeMaxDynamicSharedMemorySize,smem);if(err!=cudaSuccess)return err;
+    auto fn=fwd_kernel<BD,Extras,Padded>;auto err=cudaFuncSetAttribute(fn,cudaFuncAttributeMaxDynamicSharedMemorySize,smem);if(err!=cudaSuccess)return err;
     fn<<<dim3((p.maxq+31)/32,p.hq,p.batch),128,smem,s>>>(p);return cudaGetLastError();
 }
 cudaError_t qdq_fwd(const QdqCudaParams& p,cudaStream_t s) {
     if(!p.tq||!p.maxq)return cudaSuccess;
-    if(p.d<=64)return extras(p)?launch_fwd<64,true>(p,s):launch_fwd<64,false>(p,s);
-    if(p.d<=128)return extras(p)?launch_fwd<128,true>(p,s):launch_fwd<128,false>(p,s);
-    return extras(p)?launch_fwd<256,true>(p,s):launch_fwd<256,false>(p,s);
+    if(p.d<=64)return p.d==64 ? (extras(p)?launch_fwd<64,true,false>(p,s):launch_fwd<64,false,false>(p,s)) : (extras(p)?launch_fwd<64,true,true>(p,s):launch_fwd<64,false,true>(p,s));
+    if(p.d<=128)return p.d==128 ? (extras(p)?launch_fwd<128,true,false>(p,s):launch_fwd<128,false,false>(p,s)) : (extras(p)?launch_fwd<128,true,true>(p,s):launch_fwd<128,false,true>(p,s));
+    return p.d==256 ? (extras(p)?launch_fwd<256,true,false>(p,s):launch_fwd<256,false,false>(p,s)) : (extras(p)?launch_fwd<256,true,true>(p,s):launch_fwd<256,false,true>(p,s));
 }

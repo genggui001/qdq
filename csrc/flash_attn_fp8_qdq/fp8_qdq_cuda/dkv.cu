@@ -1,7 +1,7 @@
 #include "common.cuh"
 using namespace qdq_cuda;
 
-template<int BD,int Rows,bool Extras>
+template<int BD,int Rows,bool Extras,bool Padded>
 __device__ __forceinline__ void dkv_body(QdqCudaParams p,int qs,int ks,int qn,int kn,int tile,int nbase) {
     constexpr int BM=BD>128?32:64,NW=BD>128?8:4,Threads=NW*32;
     bool head_first=((p.maxk+p.ln-1)/p.ln)*((p.ln+63)/64)<=65535;
@@ -26,10 +26,10 @@ __device__ __forceinline__ void dkv_body(QdqCudaParams p,int qs,int ks,int qn,in
     float alpha=__fmul_rn(__fmul_rn(*p.qs,*p.ks),p.scale),vs=*p.vs;
     float slope=Extras&&p.slopes?p.slopes[blockIdx.z*p.slope_batch+h]:0.f;
     int nlimit=min(kn,(tile+1)*p.ln);
-    stage<Rows,BD,Threads>(sk,K,nbase,nlimit,p.hk,kh,p.d);stage<Rows,BD,Threads>(sv,V,nbase,nlimit,p.hk,kh,p.d);wait_copy();
+    stage<Rows,BD,Threads,Padded>(sk,K,nbase,nlimit,p.hk,kh,p.d);stage<Rows,BD,Threads,Padded>(sv,V,nbase,nlimit,p.hk,kh,p.d);wait_copy();
     int first=p.causal?max(0,nbase+qn-kn)/BM*BM:0;
     for(int start=first;start<qn;start+=BM) {
-        stage<BM,BD,Threads>(sq,Q,start,qn,p.hq,h,p.d);stage<BM,BD,Threads>(so,O,start,qn,p.hq,h,p.d);
+        stage<BM,BD,Threads,Padded>(sq,Q,start,qn,p.hq,h,p.d);stage<BM,BD,Threads,Padded>(so,O,start,qn,p.hq,h,p.d);
         if(threadIdx.x<BM) {
             int m=start+threadIdx.x;float lse=CUDART_INF_F,delta=0.f,maximum=-CUDART_INF_F;
             if(m<qn) {lse=p.lse[(int64_t)h*p.tq+qs+m];delta=p.delta[(int64_t)(qs+m)*p.hq+h];}
@@ -82,7 +82,7 @@ __device__ __forceinline__ void dkv_body(QdqCudaParams p,int qs,int ks,int qn,in
         if(n<nlimit&&d<p.d) {int64_t off=((int64_t)(ks+n)*p.hq+h)*p.d+d;p.dkp[off]=__fmul_rn(dk(i),scale);p.dvp[off]=dv(i);}
     }
 }
-template<int BD,bool Extras>
+template<int BD,bool Extras,bool Padded>
 __global__ __launch_bounds__(BD>128?256:128) void dkv_kernel(QdqCudaParams p) {
     int qs,ks,qn,kn;if(!lengths(p,blockIdx.z,qs,ks,qn,kn))return;
     int parts=(p.ln+63)/64;bool head_first=((p.maxk+p.ln-1)/p.ln)*parts<=65535;
@@ -91,23 +91,23 @@ __global__ __launch_bounds__(BD>128?256:128) void dkv_kernel(QdqCudaParams p) {
     // The eight-warp producer spans 64 K rows. A 32-row allocation would
     // alias its extra warp rows with other shared buffers. Keep 64 physical
     // rows for BD256 tails, and mask every access at the logical tile edge.
-    if constexpr(BD>128)dkv_body<BD,64,Extras>(p,qs,ks,qn,kn,tile,nbase);
+    if constexpr(BD>128)dkv_body<BD,64,Extras,Padded>(p,qs,ks,qn,kn,tile,nbase);
     else {
-        if(p.ln-sub*64==32)dkv_body<BD,32,Extras>(p,qs,ks,qn,kn,tile,nbase);
-        else dkv_body<BD,64,Extras>(p,qs,ks,qn,kn,tile,nbase);
+        if(p.ln-sub*64==32)dkv_body<BD,32,Extras,Padded>(p,qs,ks,qn,kn,tile,nbase);
+        else dkv_body<BD,64,Extras,Padded>(p,qs,ks,qn,kn,tile,nbase);
     }
 }
-template<int BD,bool Extras>
+template<int BD,bool Extras,bool Padded>
 cudaError_t launch_dkv(const QdqCudaParams& p,cudaStream_t s) {
     constexpr int BM=BD>128?32:64,Threads=BD>128?256:128;
     constexpr int smem=2*(2*64*BD+2*BM*BD+64*BM)+BM*16;
-    auto fn=dkv_kernel<BD,Extras>;auto err=cudaFuncSetAttribute(fn,cudaFuncAttributeMaxDynamicSharedMemorySize,smem);if(err!=cudaSuccess)return err;
+    auto fn=dkv_kernel<BD,Extras,Padded>;auto err=cudaFuncSetAttribute(fn,cudaFuncAttributeMaxDynamicSharedMemorySize,smem);if(err!=cudaSuccess)return err;
     int tiles=((p.maxk+p.ln-1)/p.ln)*((p.ln+63)/64);dim3 grid=tiles<=65535?dim3(p.hq,tiles,p.batch):dim3(tiles,p.hq,p.batch);
     fn<<<grid,Threads,smem,s>>>(p);return cudaGetLastError();
 }
 cudaError_t qdq_dkv(const QdqCudaParams& p,cudaStream_t s) {
     if(!p.tk||!p.maxk)return cudaSuccess;
-    if(p.d<=64)return extras(p)?launch_dkv<64,true>(p,s):launch_dkv<64,false>(p,s);
-    if(p.d<=128)return extras(p)?launch_dkv<128,true>(p,s):launch_dkv<128,false>(p,s);
-    return extras(p)?launch_dkv<256,true>(p,s):launch_dkv<256,false>(p,s);
+    if(p.d<=64)return p.d==64 ? (extras(p)?launch_dkv<64,true,false>(p,s):launch_dkv<64,false,false>(p,s)) : (extras(p)?launch_dkv<64,true,true>(p,s):launch_dkv<64,false,true>(p,s));
+    if(p.d<=128)return p.d==128 ? (extras(p)?launch_dkv<128,true,false>(p,s):launch_dkv<128,false,false>(p,s)) : (extras(p)?launch_dkv<128,true,true>(p,s):launch_dkv<128,false,true>(p,s));
+    return p.d==256 ? (extras(p)?launch_dkv<256,true,false>(p,s):launch_dkv<256,false,false>(p,s)) : (extras(p)?launch_dkv<256,true,true>(p,s):launch_dkv<256,false,true>(p,s));
 }

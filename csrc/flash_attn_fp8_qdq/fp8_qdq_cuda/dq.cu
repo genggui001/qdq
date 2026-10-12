@@ -1,7 +1,7 @@
 #include "common.cuh"
 using namespace qdq_cuda;
 
-template<int BD,bool Extras>
+template<int BD,bool Extras,bool Padded>
 __global__ __launch_bounds__(128) void dq_kernel(QdqCudaParams p) {
     constexpr int BM=BD>128?32:64, BN=BD>128?32:64;
     bool head_first=(p.maxq+BM-1)/BM<=65535;
@@ -31,7 +31,7 @@ __global__ __launch_bounds__(128) void dq_kernel(QdqCudaParams p) {
         int m=mbase+threadIdx.x;float lse=m<qn?p.lse[(int64_t)h*p.tq+qs+m]:CUDART_INF_F;
         fields[threadIdx.x]=make_float2(lse==-CUDART_INF_F?CUDART_INF_F:lse,m<qn?p.delta[(int64_t)(qs+m)*p.hq+h]:0.f);
     }
-    stage<BM,BD,128>(sq,Q,mbase,qn,p.hq,h,p.d);stage<BM,BD,128>(so,O,mbase,qn,p.hq,h,p.d);wait_copy();
+    stage<BM,BD,128,Padded>(sq,Q,mbase,qn,p.hq,h,p.d);stage<BM,BD,128,Padded>(so,O,mbase,qn,p.hq,h,p.d);wait_copy();
     int end=p.causal?min(kn,max(0,mbase+BM+kn-qn)):kn;
     for(int tile=(end+63)/64-1;tile>=0;--tile) {
         // Preserve the original reverse-64 traversal and ascending MMA K order.
@@ -39,7 +39,7 @@ __global__ __launch_bounds__(128) void dq_kernel(QdqCudaParams p) {
         #pragma unroll
         for(int sub=0;sub<64;sub+=BN) {
         int nbase=tile*64+sub;
-        stage<BN,BD,128>(sk,K,nbase,kn,p.hk,kh,p.d);stage<BN,BD,128>(sv,V,nbase,kn,p.hk,kh,p.d);wait_copy();
+        stage<BN,BD,128,Padded>(sk,K,nbase,kn,p.hk,kh,p.d);stage<BN,BD,128,Padded>(sv,V,nbase,kn,p.hk,kh,p.d);wait_copy();
         auto scores=make_tensor<float>(shape(pc));clear(scores);stream_ss(prod,pa,pb,sQ,sK,scores);
         if constexpr(!Extras) {
             // Interior tiles do not need per-element causal/tail predicates.
@@ -86,18 +86,18 @@ __global__ __launch_bounds__(128) void dq_kernel(QdqCudaParams p) {
         if(m<qn&&d<p.d)((BF*)p.dq)[((int64_t)(qs+m)*p.hq+h)*p.d+d]=BF(__fmul_rn(dq(i),scale));
     }
 }
-template<int BD,bool Extras>
+template<int BD,bool Extras,bool Padded>
 cudaError_t launch_dq(const QdqCudaParams& p,cudaStream_t stream) {
     constexpr int BM=BD>128?32:64, BN=BD>128?32:64;
     constexpr int smem=2*(2*BM*BD+2*BN*BD+BM*BN)+BM*8;
-    auto fn=dq_kernel<BD,Extras>;
+    auto fn=dq_kernel<BD,Extras,Padded>;
     auto err=cudaFuncSetAttribute(fn,cudaFuncAttributeMaxDynamicSharedMemorySize,smem);if(err!=cudaSuccess)return err;
     int tiles=(p.maxq+BM-1)/BM;dim3 grid=tiles<=65535?dim3(p.hq,tiles,p.batch):dim3(tiles,p.hq,p.batch);
     fn<<<grid,128,smem,stream>>>(p);return cudaGetLastError();
 }
 cudaError_t qdq_dq(const QdqCudaParams& p,cudaStream_t s) {
     if(!p.tq||!p.maxq)return cudaSuccess;
-    if(p.d<=64)return extras(p)?launch_dq<64,true>(p,s):launch_dq<64,false>(p,s);
-    if(p.d<=128)return extras(p)?launch_dq<128,true>(p,s):launch_dq<128,false>(p,s);
-    return extras(p)?launch_dq<256,true>(p,s):launch_dq<256,false>(p,s);
+    if(p.d<=64)return p.d==64 ? (extras(p)?launch_dq<64,true,false>(p,s):launch_dq<64,false,false>(p,s)) : (extras(p)?launch_dq<64,true,true>(p,s):launch_dq<64,false,true>(p,s));
+    if(p.d<=128)return p.d==128 ? (extras(p)?launch_dq<128,true,false>(p,s):launch_dq<128,false,false>(p,s)) : (extras(p)?launch_dq<128,true,true>(p,s):launch_dq<128,false,true>(p,s));
+    return p.d==256 ? (extras(p)?launch_dq<256,true,false>(p,s):launch_dq<256,false,false>(p,s)) : (extras(p)?launch_dq<256,true,true>(p,s):launch_dq<256,false,true>(p,s));
 }

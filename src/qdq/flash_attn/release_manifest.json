@@ -848,10 +848,10 @@
     "third_party/flash_attn/src/utils.h": "abc6d4c73522af35f6c31be3938830b9474f620d7c8083168d80dab226a0fdc9",
     "csrc/flash_attn_fp8_qdq/fp8_qdq_cuda/aux.cu": "258ff53e2c857b7ec5a31eb13d2e5740af8d2f9426f81c2d6b6c59e305b2cdc7",
     "csrc/flash_attn_fp8_qdq/fp8_qdq_cuda/bindings.cpp": "6b7cb8edf1ed0c7d694a0c0ec48d90cdf7d8bf025f68a5b2d5fbbc298dae0297",
-    "csrc/flash_attn_fp8_qdq/fp8_qdq_cuda/common.cuh": "858e867b629ca1288ad60c2f88c7d3e3ca886ea77a5756c1f9c7c84e17869761",
-    "csrc/flash_attn_fp8_qdq/fp8_qdq_cuda/dkv.cu": "61701c8e0a9a9a210828e38ad825f48be0b86be9399c5d31d4201a51bc679f83",
-    "csrc/flash_attn_fp8_qdq/fp8_qdq_cuda/dq.cu": "85fa216d89240ffed563ae6adaadb9ce16a688abef27e76c26c83b154bab04c1",
-    "csrc/flash_attn_fp8_qdq/fp8_qdq_cuda/fwd.cu": "7dd3e3b28572917d9cf27b26df4fbb9f3db2c403210d93e146878d8b8a829d6e",
+    "csrc/flash_attn_fp8_qdq/fp8_qdq_cuda/common.cuh": "d110e6b4d567e120f6bb61089faa8ba6b5b15ab4f5a0f64cc966a5366abbf88a",
+    "csrc/flash_attn_fp8_qdq/fp8_qdq_cuda/dkv.cu": "c0726e0946c85e4ab3479a6c0de713c0e6ffc3e11a5541146e8c4ccc4b9f3a0f",
+    "csrc/flash_attn_fp8_qdq/fp8_qdq_cuda/dq.cu": "61e1cf65c066d27f5366a782bbb69024b27a636e3632f79eec5ec5be4b154ae4",
+    "csrc/flash_attn_fp8_qdq/fp8_qdq_cuda/fwd.cu": "16cee98ac9d1729019b67d2e7fbc468fde27ca0b3e29f6528dd640a07f9aba5a",
     "csrc/flash_attn_fp8_qdq/fp8_qdq_cuda/params.h": "afd3c669b871e7c58e13d6a274877e04cfd96c701107a6539de21c36b9709c29"
   },
   "supported_runtimes": [

@@ -157,7 +157,7 @@ __device__ __forceinline__ void dkv_body(QdqCudaParams p,int qs,int ks,int qn,in
         }
         wait_copy();
         auto raw=make_tensor<float>(shape(pc));clear(raw);stream_ss(prod,pa,pb,sK,sQ,raw);
-        if constexpr(BD==256 && !Extras && !Padded) {
+        if constexpr((BD==192 || BD==256) && !Extras && !Padded) {
             // Check the entire physical tile, including the logical K edge.
             // A 32-row logical tail still uses 64 physical rows and must mask.
             const bool interior=nbase<=nlimit-Rows && start<=qn-BM &&

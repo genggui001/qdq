@@ -1,7 +1,7 @@
 #include "common.cuh"
 using namespace qdq_cuda;
 
-template<int BD,bool Extras,bool Padded>
+template<int BD,bool Extras,bool Padded,int SN=256,bool ReuseKV=false>
 __global__ __launch_bounds__(128) void fwd_kernel(QdqCudaParams p) {
     constexpr int BM=32;
     int qs,ks,qn,kn,b=blockIdx.z,h=blockIdx.y,kh=h/(p.hq/p.hk);
@@ -11,8 +11,8 @@ __global__ __launch_bounds__(128) void fwd_kernel(QdqCudaParams p) {
     const BF* K=(const BF*)p.k+(int64_t)ks*p.hk*p.d;
     const BF* V=(const BF*)p.v+(int64_t)ks*p.hk*p.d;
     extern __shared__ __align__(16) unsigned char storage[];
-    BF* sq=(BF*)storage;BF* sk=sq+BM*BD;BF* sv=sk+64*BD;BF* sp=sv+64*BD;
-    float* scores=(float*)(sp+BM*64);float4* state=(float4*)(scores+BM*256);
+    BF* sq=(BF*)storage;BF* sk=sq+BM*BD;BF* sv=ReuseKV?sk:sk+64*BD;BF* sp=sv+64*BD;
+    float* scores=(float*)(sp+BM*64);float4* state=(float4*)(scores+BM*SN);
     auto sQ=make_tensor(make_smem_ptr(sq),Mat<BM,BD>{});auto sK=make_tensor(make_smem_ptr(sk),Mat<64,BD>{});
     auto sVt=make_tensor(make_smem_ptr(sv),Trans<64,BD>{});auto sP=make_tensor(make_smem_ptr(sp),Mat<BM,64>{});
     Mma<2,2> prod;Mma<1,4> cons;
@@ -36,7 +36,7 @@ __global__ __launch_bounds__(128) void fwd_kernel(QdqCudaParams p) {
             for(int i=0;i<size(acc);++i) {
                 int r=get<0>(pc(i)),c=get<1>(pc(i));float derivative;
                 float sc=score<Extras>(acc(i),alpha,mbase+r,nbase+c,qn,kn,slope,p,derivative);
-                scores[r*256+sub*64+c]=sub*64+c<p.ln?sc:-CUDART_INF_F;
+                scores[r*SN+sub*64+c]=sub*64+c<p.ln?sc:-CUDART_INF_F;
             }
             __syncthreads();
         }
@@ -44,16 +44,16 @@ __global__ __launch_bounds__(128) void fwd_kernel(QdqCudaParams p) {
         for(int row=threadIdx.x/32;row<BM;row+=4) {
             int lane=threadIdx.x%32;float mx=-CUDART_INF_F;float probs[8];
             #pragma unroll
-            for(int j=0;j<8;++j)mx=fmaxf(mx,lane+j*32<p.ln?scores[row*256+lane+j*32]:-CUDART_INF_F);
+            for(int j=0;j<8;++j)mx=fmaxf(mx,lane+j*32<p.ln?scores[row*SN+lane+j*32]:-CUDART_INF_F);
             #pragma unroll
             for(int step=16;step>0;step/=2)mx=fmaxf(mx,__shfl_xor_sync(0xffffffff,mx,step));
             float4 old=state[row];mx=fmaxf(old.x,mx);float safe=mx==-CUDART_INF_F?0.f:mx;
             float factor=ex2(__fsub_rn(old.x,safe));
             #pragma unroll
             for(int j=0;j<8;++j) {
-                int c=lane+j*32;float sc=c<p.ln?scores[row*256+c]:-CUDART_INF_F;
+                int c=lane+j*32;float sc=c<p.ln?scores[row*SN+c]:-CUDART_INF_F;
                 probs[j]=ex2(__fadd_rn(__fsub_rn(sc,safe),8.f));
-                if(c<p.ln)scores[row*256+c]=(Extras&&!keep(p,h,qs+mbase+row,tile*p.ln+c))?0.f:quant_p(probs[j]);
+                if(c<p.ln)scores[row*SN+c]=(Extras&&!keep(p,h,qs+mbase+row,tile*p.ln+c))?0.f:quant_p(probs[j]);
             }
             float sum=__fmul_rn(old.y,factor);
             if constexpr(BD>128) {
@@ -77,6 +77,9 @@ __global__ __launch_bounds__(128) void fwd_kernel(QdqCudaParams p) {
                 for(int step=16;step>0;step/=2)part=__fadd_rn(part,__shfl_xor_sync(0xffffffff,part,step));
                 sum=__fadd_rn(sum,part);
             }
+            // Every lane must finish reading old shared state before lane 0
+            // overwrites it. Warp shuffles do not order shared memory accesses.
+            __syncwarp();
             if(lane==0) {
                 state[row]=make_float4(mx,sum,factor,0.f);
                 if(p.history&&mbase+row<qn)p.history[((int64_t)tile*p.hq+h)*p.tq+qs+mbase+row]=mx;
@@ -87,7 +90,7 @@ __global__ __launch_bounds__(128) void fwd_kernel(QdqCudaParams p) {
         for(int i=0;i<size(out);++i)out(i)=__fmul_rn(out(i),state[int(get<0>(cc(i)))].z);
         for(int sub=0;sub<(p.ln+63)/64;++sub) {
             for(int i=threadIdx.x;i<BM*64;i+=128) {
-                int r=i/64,c=i%64;sp[Mat<BM,64>{}(r,c)]=BF(sub*64+c<p.ln?scores[r*256+sub*64+c]:0.f);
+                int r=i/64,c=i%64;sp[Mat<BM,64>{}(r,c)]=BF(sub*64+c<p.ln?scores[r*SN+sub*64+c]:0.f);
             }
             stage<64,BD,128,Padded>(sv,V,tile*p.ln+sub*64,min(kn,(tile+1)*p.ln),p.hk,kh,p.d);wait_copy();
             stream_ss(cons,ca,cb,sP,sVt,out);__syncthreads();
@@ -108,15 +111,24 @@ __global__ __launch_bounds__(128) void fwd_kernel(QdqCudaParams p) {
         p.lse[(int64_t)h*p.tq+qs+mbase+threadIdx.x]=f.y>0?__fsub_rn(__fadd_rn(f.x,lg2(f.y)),8.f):-CUDART_INF_F;
     }
 }
-template<int BD,bool Extras,bool Padded>
+template<int BD,bool Extras,bool Padded,int SN=256,bool ReuseKV=false>
 cudaError_t launch_fwd(const QdqCudaParams& p,cudaStream_t s) {
-    constexpr int smem=2*(32*BD+2*64*BD+32*64)+32*256*4+32*16;
-    auto fn=fwd_kernel<BD,Extras,Padded>;auto err=cudaFuncSetAttribute(fn,cudaFuncAttributeMaxDynamicSharedMemorySize,smem);if(err!=cudaSuccess)return err;
+    constexpr int smem=2*(32*BD+(ReuseKV?1:2)*64*BD+32*64)+32*SN*4+32*16;
+    auto fn=fwd_kernel<BD,Extras,Padded,SN,ReuseKV>;auto err=cudaFuncSetAttribute(fn,cudaFuncAttributeMaxDynamicSharedMemorySize,smem);if(err!=cudaSuccess)return err;
     fn<<<dim3((p.maxq+31)/32,p.hq,p.batch),128,smem,s>>>(p);return cudaGetLastError();
+}
+// QK has stored every score and completed a CTA barrier before V staging.
+// Each PV substep ends with a CTA barrier before this slot is reused for K/V.
+// Physical scores width is finite AOT metadata; sequence lengths stay runtime.
+template<bool Extras,bool Padded>
+cudaError_t launch_compact_fwd(const QdqCudaParams& p,cudaStream_t s) {
+    if(p.ln<=128)return launch_fwd<256,Extras,Padded,128,true>(p,s);
+    if(p.ln<=192)return launch_fwd<256,Extras,Padded,192,true>(p,s);
+    return launch_fwd<256,Extras,Padded,256,true>(p,s);
 }
 cudaError_t qdq_fwd(const QdqCudaParams& p,cudaStream_t s) {
     if(!p.tq||!p.maxq)return cudaSuccess;
     if(p.d<=64)return p.d==64 ? (extras(p)?launch_fwd<64,true,false>(p,s):launch_fwd<64,false,false>(p,s)) : (extras(p)?launch_fwd<64,true,true>(p,s):launch_fwd<64,false,true>(p,s));
     if(p.d<=128)return p.d==128 ? (extras(p)?launch_fwd<128,true,false>(p,s):launch_fwd<128,false,false>(p,s)) : (extras(p)?launch_fwd<128,true,true>(p,s):launch_fwd<128,false,true>(p,s));
-    return p.d==256 ? (extras(p)?launch_fwd<256,true,false>(p,s):launch_fwd<256,false,false>(p,s)) : (extras(p)?launch_fwd<256,true,true>(p,s):launch_fwd<256,false,true>(p,s));
+    return p.d==256 ? (extras(p)?launch_compact_fwd<true,false>(p,s):launch_compact_fwd<false,false>(p,s)) : (extras(p)?launch_compact_fwd<true,true>(p,s):launch_compact_fwd<false,true>(p,s));
 }

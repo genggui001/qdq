@@ -30,6 +30,41 @@ struct DkvCopy256 {
     __device__ __forceinline__ void advance() {base+=32*stride;}
 };
 
+// Exact D192 full-block copy: a 32x192 tile has three 16-byte
+// segments per thread at 256 threads. Hoist their row/swizzle/global address
+// calculations out of the query loop; advance each address by one query tile.
+// The four-warp 32-row tail keeps the original lower-register copy path.
+struct DkvCopy192Full {
+    unsigned shared[3];
+    const BF* global[3];
+    int row[3];
+    int64_t step;
+    bool aligned;
+    __device__ __forceinline__ void init(BF* dst,const BF* src,int first,int heads,int h) {
+        step=int64_t(32)*heads*192;
+        aligned=((uintptr_t)src&15u)==0;
+        #pragma unroll
+        for(int i=0;i<3;++i) {
+            unsigned index=(unsigned(threadIdx.x)+unsigned(i)*256)*8;
+            unsigned r=index/192,c=index%192;
+            row[i]=int(r);
+            shared[i]=unsigned(__cvta_generic_to_shared(dst+Mat<32,192>{}(r,c)));
+            global[i]=src+((int64_t(first)+r)*heads+h)*192+c;
+        }
+    }
+    __device__ __forceinline__ void issue(int start,int length) const {
+        #pragma unroll
+        for(int i=0;i<3;++i) {
+            int bytes=start+row[i]<length?16:0;
+            asm volatile("cp.async.cg.shared.global [%0],[%1],16,%2;"::"r"(shared[i]),"l"(global[i]),"r"(bytes):"memory");
+        }
+    }
+    __device__ __forceinline__ void advance() {
+        #pragma unroll
+        for(int i=0;i<3;++i)global[i]+=step;
+    }
+};
+
 template<int BD,int Rows,bool Extras,bool Padded>
 __device__ __forceinline__ void dkv_body(QdqCudaParams p,int qs,int ks,int qn,int kn,int tile,int nbase) {
     constexpr int BM=BD>128?32:64,NW=(BD>128 && Rows==64)?8:4,Threads=NW*32;
@@ -58,13 +93,19 @@ __device__ __forceinline__ void dkv_body(QdqCudaParams p,int qs,int ks,int qn,in
     stage<Rows,BD,Threads,Padded>(sk,K,nbase,nlimit,p.hk,kh,p.d);stage<Rows,BD,Threads,Padded>(sv,V,nbase,nlimit,p.hk,kh,p.d);wait_copy();
     int first=p.causal?max(0,nbase+qn-kn)/BM*BM:0;
     DkvCopy256 qcopy,ocopy;
+    DkvCopy192Full qcopy192,ocopy192;
     if constexpr(BD==256&&!Padded) {
         qcopy.init(sq,Q,first,p.hq,h);ocopy.init(so,O,first,p.hq,h);
+    } else if constexpr(BD==192 && Rows==64 && !Extras && !Padded) {
+        qcopy192.init(sq,Q,first,p.hq,h);ocopy192.init(so,O,first,p.hq,h);
     }
     for(int start=first;start<qn;start+=BM) {
         if constexpr(BD==256&&!Padded) {
             if(qcopy.aligned)qcopy.issue(start,qn);else stage<BM,BD,Threads,Padded>(sq,Q,start,qn,p.hq,h,p.d);
             if(ocopy.aligned)ocopy.issue(start,qn);else stage<BM,BD,Threads,Padded>(so,O,start,qn,p.hq,h,p.d);
+        } else if constexpr(BD==192 && Rows==64 && !Extras && !Padded) {
+            if(qcopy192.aligned)qcopy192.issue(start,qn);else stage<BM,BD,Threads,Padded>(sq,Q,start,qn,p.hq,h,p.d);
+            if(ocopy192.aligned)ocopy192.issue(start,qn);else stage<BM,BD,Threads,Padded>(so,O,start,qn,p.hq,h,p.d);
         } else {
             stage<BM,BD,Threads,Padded>(sq,Q,start,qn,p.hq,h,p.d);stage<BM,BD,Threads,Padded>(so,O,start,qn,p.hq,h,p.d);
         }
@@ -113,6 +154,7 @@ __device__ __forceinline__ void dkv_body(QdqCudaParams p,int qs,int ks,int qn,in
         store_pairs<Mat<Rows,BM>>(sp,probs,pc);
         __syncthreads();stream_ss(cons,ca,cb,sP,sOt,dv);__syncthreads();
         if constexpr(BD==256&&!Padded) {qcopy.advance();ocopy.advance();}
+        else if constexpr(BD==192 && Rows==64 && !Extras && !Padded) {qcopy192.advance();ocopy192.advance();}
     }
     float scale=__fmul_rn(p.scale,*p.qs);
     #pragma unroll

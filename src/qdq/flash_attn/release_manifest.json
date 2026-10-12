@@ -849,7 +849,7 @@
     "csrc/flash_attn_fp8_qdq/fp8_qdq_cuda/aux.cu": "258ff53e2c857b7ec5a31eb13d2e5740af8d2f9426f81c2d6b6c59e305b2cdc7",
     "csrc/flash_attn_fp8_qdq/fp8_qdq_cuda/bindings.cpp": "f2e625d368f57e1c7c0f991eac6e03c2584846196229c5757a4719628cab470c",
     "csrc/flash_attn_fp8_qdq/fp8_qdq_cuda/common.cuh": "d110e6b4d567e120f6bb61089faa8ba6b5b15ab4f5a0f64cc966a5366abbf88a",
-    "csrc/flash_attn_fp8_qdq/fp8_qdq_cuda/dkv.cu": "dce5fe2751ac85d37cef1515d4d0c85ef5528a75cafa224484fef27b0e722713",
+    "csrc/flash_attn_fp8_qdq/fp8_qdq_cuda/dkv.cu": "933733d00d5c1abf6a0e02a7c4482ca5e1e6fa3e4491702ab72d1eb583c230c3",
     "csrc/flash_attn_fp8_qdq/fp8_qdq_cuda/dq.cu": "a7648932f484a1b3af92aaa172895e6946c67edceeb0d4566498068f8022ba6f",
     "csrc/flash_attn_fp8_qdq/fp8_qdq_cuda/fwd.cu": "29728bffc53e8021780f58dcd394f10724c413942c2c5c38b84799e9de71b54c",
     "csrc/flash_attn_fp8_qdq/fp8_qdq_cuda/params.h": "3b0fe6ae8d63b07eeacf19b12beef89aade6dbb40952f79d1ac50542e1649d37",

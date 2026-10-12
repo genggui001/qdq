@@ -99,5 +99,7 @@ cudaError_t qdq_dq(const QdqCudaParams& p,cudaStream_t s) {
     if(!p.tq||!p.maxq)return cudaSuccess;
     if(p.d<=64)return p.d==64 ? (extras(p)?launch_dq<64,true,false>(p,s):launch_dq<64,false,false>(p,s)) : (extras(p)?launch_dq<64,true,true>(p,s):launch_dq<64,false,true>(p,s));
     if(p.d<=128)return p.d==128 ? (extras(p)?launch_dq<128,true,false>(p,s):launch_dq<128,false,false>(p,s)) : (extras(p)?launch_dq<128,true,true>(p,s):launch_dq<128,false,true>(p,s));
+    // Exact D192 is a finite AOT variant; sequence lengths stay runtime.
+    if(p.d==192)return extras(p)?launch_dq<192,true,false>(p,s):launch_dq<192,false,false>(p,s);
     return p.d==256 ? (extras(p)?launch_dq<256,true,false>(p,s):launch_dq<256,false,false>(p,s)) : (extras(p)?launch_dq<256,true,true>(p,s):launch_dq<256,false,true>(p,s));
 }

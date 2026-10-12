@@ -120,15 +120,17 @@ cudaError_t launch_fwd(const QdqCudaParams& p,cudaStream_t s) {
 // QK has stored every score and completed a CTA barrier before V staging.
 // Each PV substep ends with a CTA barrier before this slot is reused for K/V.
 // Physical scores width is finite AOT metadata; sequence lengths stay runtime.
-template<bool Extras,bool Padded>
+template<int BD,bool Extras,bool Padded>
 cudaError_t launch_compact_fwd(const QdqCudaParams& p,cudaStream_t s) {
-    if(p.ln<=128)return launch_fwd<256,Extras,Padded,128,true>(p,s);
-    if(p.ln<=192)return launch_fwd<256,Extras,Padded,192,true>(p,s);
-    return launch_fwd<256,Extras,Padded,256,true>(p,s);
+    if(p.ln<=128)return launch_fwd<BD,Extras,Padded,128,true>(p,s);
+    if(p.ln<=192)return launch_fwd<BD,Extras,Padded,192,true>(p,s);
+    return launch_fwd<BD,Extras,Padded,256,true>(p,s);
 }
 cudaError_t qdq_fwd(const QdqCudaParams& p,cudaStream_t s) {
     if(!p.tq||!p.maxq)return cudaSuccess;
     if(p.d<=64)return p.d==64 ? (extras(p)?launch_fwd<64,true,false>(p,s):launch_fwd<64,false,false>(p,s)) : (extras(p)?launch_fwd<64,true,true>(p,s):launch_fwd<64,false,true>(p,s));
     if(p.d<=128)return p.d==128 ? (extras(p)?launch_fwd<128,true,false>(p,s):launch_fwd<128,false,false>(p,s)) : (extras(p)?launch_fwd<128,true,true>(p,s):launch_fwd<128,false,true>(p,s));
-    return p.d==256 ? (extras(p)?launch_compact_fwd<true,false>(p,s):launch_compact_fwd<false,false>(p,s)) : (extras(p)?launch_compact_fwd<true,true>(p,s):launch_compact_fwd<false,true>(p,s));
+    // Head-dimension specialization does not depend on MAXQ/MAXK.
+    if(p.d==192)return extras(p)?launch_compact_fwd<192,true,false>(p,s):launch_compact_fwd<192,false,false>(p,s);
+    return p.d==256 ? (extras(p)?launch_compact_fwd<256,true,false>(p,s):launch_compact_fwd<256,false,false>(p,s)) : (extras(p)?launch_compact_fwd<256,true,true>(p,s):launch_compact_fwd<256,false,true>(p,s));
 }

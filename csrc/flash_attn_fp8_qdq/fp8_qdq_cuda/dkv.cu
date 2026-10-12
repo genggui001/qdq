@@ -157,11 +157,29 @@ __device__ __forceinline__ void dkv_body(QdqCudaParams p,int qs,int ks,int qn,in
         }
         wait_copy();
         auto raw=make_tensor<float>(shape(pc));clear(raw);stream_ss(prod,pa,pb,sK,sQ,raw);
-        #pragma unroll
-        for(int i=0;i<size(raw);++i) {
-            if constexpr(!Extras) {
-                int r=get<0>(pc(i)),c=get<1>(pc(i));float deriv;
-                raw(i)=nbase+r<nlimit?score<false>(raw(i),alpha,start+c,nbase+r,qn,kn,0.f,p,deriv):-CUDART_INF_F;
+        if constexpr(BD==256 && !Extras && !Padded) {
+            // Check the entire physical tile, including the logical K edge.
+            // A 32-row logical tail still uses 64 physical rows and must mask.
+            const bool interior=nbase<=nlimit-Rows && start<=qn-BM &&
+                (!p.causal || int64_t(nbase)+Rows-1<=int64_t(start)+kn-qn);
+            if(interior) {
+                #pragma unroll
+                for(int i=0;i<size(raw);++i)
+                    raw(i)=__fmul_rn(__fmul_rn(raw(i),alpha),1.4426950408889634f);
+            } else {
+                #pragma unroll
+                for(int i=0;i<size(raw);++i) {
+                    int r=get<0>(pc(i)),c=get<1>(pc(i));float deriv;
+                    raw(i)=nbase+r<nlimit?score<false>(raw(i),alpha,start+c,nbase+r,qn,kn,0.f,p,deriv):-CUDART_INF_F;
+                }
+            }
+        } else {
+            #pragma unroll
+            for(int i=0;i<size(raw);++i) {
+                if constexpr(!Extras) {
+                    int r=get<0>(pc(i)),c=get<1>(pc(i));float deriv;
+                    raw(i)=nbase+r<nlimit?score<false>(raw(i),alpha,start+c,nbase+r,qn,kn,0.f,p,deriv):-CUDART_INF_F;
+                }
             }
         }
         auto dp=make_tensor<float>(shape(pc));clear(dp);stream_ss(prod,pa,pb,sV,sO,dp);

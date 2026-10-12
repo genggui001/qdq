@@ -3,7 +3,7 @@ using namespace qdq_cuda;
 
 template<int BD,bool Extras>
 __global__ __launch_bounds__(128) void dq_kernel(QdqCudaParams p) {
-    constexpr int BM=BD>128?32:64;
+    constexpr int BM=BD>128?32:64, BN=BD>128?32:64;
     bool head_first=(p.maxq+BM-1)/BM<=65535;
     int qs,ks,qn,kn;int b=blockIdx.z,h=head_first?blockIdx.x:blockIdx.y,kh=h/(p.hq/p.hk);
     if(!lengths(p,b,qs,ks,qn,kn))return;
@@ -14,13 +14,13 @@ __global__ __launch_bounds__(128) void dq_kernel(QdqCudaParams p) {
     const BF* K=(const BF*)p.k+(int64_t)ks*p.hk*p.d;
     const BF* V=(const BF*)p.v+(int64_t)ks*p.hk*p.d;
     extern __shared__ __align__(16) unsigned char storage[];
-    BF* sq=(BF*)storage;BF* so=sq+BM*BD;BF* sk=so+BM*BD;BF* sv=sk+64*BD;BF* ss=sv+64*BD;
-    float2* fields=(float2*)(ss+BM*64);
+    BF* sq=(BF*)storage;BF* so=sq+BM*BD;BF* sk=so+BM*BD;BF* sv=sk+BN*BD;BF* ss=sv+BN*BD;
+    float2* fields=(float2*)(ss+BM*BN);
     auto sQ=make_tensor(make_smem_ptr(sq),Mat<BM,BD>{});auto sO=make_tensor(make_smem_ptr(so),Mat<BM,BD>{});
-    auto sK=make_tensor(make_smem_ptr(sk),Mat<64,BD>{});auto sV=make_tensor(make_smem_ptr(sv),Mat<64,BD>{});
-    auto sKt=make_tensor(make_smem_ptr(sk),Trans<64,BD>{});auto sS=make_tensor(make_smem_ptr(ss),Mat<BM,64>{});
+    auto sK=make_tensor(make_smem_ptr(sk),Mat<BN,BD>{});auto sV=make_tensor(make_smem_ptr(sv),Mat<BN,BD>{});
+    auto sKt=make_tensor(make_smem_ptr(sk),Trans<BN,BD>{});auto sS=make_tensor(make_smem_ptr(ss),Mat<BM,BN>{});
     Mma<2,2> prod;Mma<1,4> cons;
-    auto pc=prod.get_slice(threadIdx.x).partition_C(make_identity_tensor(Shape<Int<BM>,_64>{}));
+    auto pc=prod.get_slice(threadIdx.x).partition_C(make_identity_tensor(Shape<Int<BM>,Int<BN>>{}));
     auto cc=cons.get_slice(threadIdx.x).partition_C(make_identity_tensor(Shape<Int<BM>,Int<BD>>{}));
     auto pa=make_tiled_copy_A(NormalCopy{},prod);auto pb=make_tiled_copy_B(NormalCopy{},prod);
     auto ca=make_tiled_copy_A(NormalCopy{},cons);auto cb=make_tiled_copy_B(TransCopy{},cons);
@@ -34,12 +34,16 @@ __global__ __launch_bounds__(128) void dq_kernel(QdqCudaParams p) {
     stage<BM,BD,128>(sq,Q,mbase,qn,p.hq,h,p.d);stage<BM,BD,128>(so,O,mbase,qn,p.hq,h,p.d);wait_copy();
     int end=p.causal?min(kn,max(0,mbase+BM+kn-qn)):kn;
     for(int tile=(end+63)/64-1;tile>=0;--tile) {
-        int nbase=tile*64;
-        stage<64,BD,128>(sk,K,nbase,kn,p.hk,kh,p.d);stage<64,BD,128>(sv,V,nbase,kn,p.hk,kh,p.d);wait_copy();
+        // Preserve the original reverse-64 traversal and ascending MMA K order.
+        // Reducing physical storage does not reverse the two half tiles.
+        #pragma unroll
+        for(int sub=0;sub<64;sub+=BN) {
+        int nbase=tile*64+sub;
+        stage<BN,BD,128>(sk,K,nbase,kn,p.hk,kh,p.d);stage<BN,BD,128>(sv,V,nbase,kn,p.hk,kh,p.d);wait_copy();
         auto scores=make_tensor<float>(shape(pc));clear(scores);stream_ss(prod,pa,pb,sQ,sK,scores);
         if constexpr(!Extras) {
             // Interior tiles do not need per-element causal/tail predicates.
-            if(mbase+BM<=qn&&nbase+64<=kn&&(!p.causal||nbase+63<=mbase+kn-qn)) {
+            if(mbase+BM<=qn&&nbase+BN<=kn&&(!p.causal||nbase+BN-1<=mbase+kn-qn)) {
                 #pragma unroll
                 for(int i=0;i<size(scores);++i) {
                     float sc=__fmul_rn(__fmul_rn(scores(i),alpha),1.4426950408889634f);
@@ -71,8 +75,9 @@ __global__ __launch_bounds__(128) void dq_kernel(QdqCudaParams p) {
                 ds(i)=BF(__fmul_rn(__fmul_rn(ex2(__fsub_rn(sc,fields[r].x)),diff),deriv));
             } else ds(i)=BF(__fmul_rn(scores(i),__fmaf_rn(dp(i),vs,-delta)));
         }
-        store_pairs<Mat<BM,64>>(ss,ds,pc);
+        store_pairs<Mat<BM,BN>>(ss,ds,pc);
         __syncthreads();stream_ss(cons,ca,cb,sS,sKt,dq);__syncthreads();
+        }
     }
     float scale=__fmul_rn(p.scale,*p.ks);
     #pragma unroll
@@ -83,8 +88,8 @@ __global__ __launch_bounds__(128) void dq_kernel(QdqCudaParams p) {
 }
 template<int BD,bool Extras>
 cudaError_t launch_dq(const QdqCudaParams& p,cudaStream_t stream) {
-    constexpr int BM=BD>128?32:64;
-    constexpr int smem=2*(2*BM*BD+2*64*BD+BM*64)+BM*8;
+    constexpr int BM=BD>128?32:64, BN=BD>128?32:64;
+    constexpr int smem=2*(2*BM*BD+2*BN*BD+BM*BN)+BM*8;
     auto fn=dq_kernel<BD,Extras>;
     auto err=cudaFuncSetAttribute(fn,cudaFuncAttributeMaxDynamicSharedMemorySize,smem);if(err!=cudaSuccess)return err;
     int tiles=(p.maxq+BM-1)/BM;dim3 grid=tiles<=65535?dim3(p.hq,tiles,p.batch):dim3(tiles,p.hq,p.batch);

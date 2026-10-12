@@ -541,6 +541,35 @@ A100 GPU6、BF16/B1/H16:4/causal，varlen K=Q+17、给定scale eager完整训练
 冷启动仍有原版已存在的quantize cuKernelGetFunction API诊断；只读元数据预查询后全kernel memcheck与所选dKV的race/sync通过。API报告未关闭，生产未加预查询。
 详情见226_d192_full_copy_plan/REPORT.md；隔离包在clean/<环境>/installed。生产包、wheel和nvfp4/main未覆盖。
 
+## CUDA 分支后续优化：227
+
+Exact D192、无extras的32行dKV尾块，将Q/dO各六个16-byte片段的行、shared地址和global地址移出query循环；每轮递增指针。Q/dO独立对齐回退保留，64行full机器指令不变。
+量化、P×256、history、STE、MMA/FP32顺序与运行时分流未变，MAXQ/MAXK/pack变化不会生成新代码。
+三环境77个device函数只有split tail一核变化，其他76个和其余五个native扩展不变。
+
+A100 GPU6、BF16/B1/H16:4/causal，varlen K=Q+17，给定scale eager完整训练，两种子随机交错中位数，ms。
+
+| Q | 版本 | F | B | F+B |
+|---|---|---:|---:|---:|
+| 16384 | 原装QKV QDQ+FA2 | 10.910 | 25.644 | 36.555 |
+| 16384 | 旧Triton qdq1.1.1默认调度 | 65.962 | 72.387 | 138.408 |
+| 16384 | CUDA226 | 12.868 | 57.922 | 70.795 |
+| 16384 | CUDA227 | 12.896 | 56.706 | 69.603 |
+| 32768 | 原装QKV QDQ+FA2 | 37.197 | 102.508 | 139.863 |
+| 32768 | 旧Triton qdq1.1.1默认调度 | 267.914 | 293.755 | 561.672 |
+| 32768 | CUDA226 | 48.356 | 229.683 | 278.048 |
+| 32768 | CUDA227 | 48.361 | 224.996 | 273.371 |
+| 65536 | 原装QKV QDQ+FA2 | 145.195 | 406.842 | 552.133 |
+| 65536 | 旧Triton qdq1.1.1默认调度 | 1109.153 | 1177.803 | 2287.902 |
+| 65536 | CUDA226 | 187.132 | 913.919 | 1101.086 |
+| 65536 | CUDA227 | 187.048 | 894.181 | 1081.161 |
+
+三环境各155全项目测试、28迁移精度、12大MAXQ/MAXK边界通过；49严格字节/FP32partial、80对齐、44安全、9自身前向独立FP64STE、8真实H20归档回放通过。所测数值不变，不宣称精度改善或原生FA3 FP8 backward。
+22主测速例590样本、14补充例174样本、36网格与36偏斜pack例各360样本，覆盖Graph、动态amax和混合pack。
+实际SASS及动态PC确认tail warp指令减少31.6543%，HMMA不变，动态local读写0。tail寄存器173→234，实测仍2CTA。
+冷启动既有quantize cuKernelGetFunction API诊断仍在；只读元数据预查询后memcheck及所选dKV race/sync通过。API报告未关闭，生产未加预查询。
+详情227_d192_tail_copy_plan/REPORT.md，三环境隔离包在clean/<环境>/installed。生产包、wheel和nvfp4/main未覆盖。
+
 ## 历史记录：1.1.1 三环境兼容验收
 
 2026-10-10，三个表列环境分别从源码编译四个原生扩展，各自通过全部 132 项 pytest，

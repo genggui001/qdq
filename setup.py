@@ -41,6 +41,7 @@ if os.environ.get("QDQ_BUILD_FLASH_ATTN") == "1":
         ("_fp8_qdq_cuda", "fp8_qdq_cuda", ["bindings.cpp", "aux.cu", "dq.cu", "dkv.cu", "fwd.cu"], False),
         ("_fp8_qdq_sm80", "fp8_qdq", ["qdq_fwd.cu"], True),
         ("_fp8_qdq_sm80_d256", "fp8_qdq_d256", ["qdq_fwd.cu"], True),
+        ("_fp8_qdq_sm80_d192", "fp8_qdq_d192", ["qdq_fwd.cu"], True),
         ("_fp8_qdq_sm80_dkv", "fp8_qdq_dkv", ["qdq_dkv.cpp", "qdq_dkv_kernel.cu"], False),
         ("_fp8_qdq_sm80_dkv_batch", "fp8_qdq_dkv_batch", ["qdq_dkv_batch.cpp", "qdq_dkv_batch_kernel.cu"], False),
     ]:

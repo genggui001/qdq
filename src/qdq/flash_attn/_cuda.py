@@ -4,6 +4,7 @@ import torch
 from . import _fp8_qdq_cuda as _cuda
 from . import _fp8_qdq_sm80 as _native
 from . import _fp8_qdq_sm80_d256 as _native_d256
+from . import _fp8_qdq_sm80_d192 as _native_d192
 from . import _fp8_qdq_sm80_dkv_batch as _native_dkv_batch
 from . import _fp8_qdq_sm80_dkv as _native_dkv
 
@@ -58,8 +59,11 @@ class _Attention(torch.autograd.Function):
         native = basic and d == 128 and maxq >= 1024
         native256 = (basic and d == 256 and maxq >= 1024 and maxk >= 1024
                      and (tq // 64) * hq >= 2 * torch.cuda.get_device_properties(q.device).multi_processor_count)
-        if tq and (native or native256):
-            backend = _native if native else _native_d256
+        # Native heads-first grid uses CUDA grid.y for query tiles.
+        # Preserve arbitrary runtime max lengths with the existing generic grid.x fallback.
+        native192 = basic and d == 192 and maxq <= 64 * 65535
+        if tq and (native or native256 or native192):
+            backend = _native if native else (_native_d192 if native192 else _native_d256)
             backend.forward(q8, k8, v8, qs, ks, vs, cq, ck, out, t.get('out32', out), lse,
                             t.get('history', lse), batch, maxq, maxk, scale, causal, train, 128 if native else 64)
         else:

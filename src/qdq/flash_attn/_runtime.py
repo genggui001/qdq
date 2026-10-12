@@ -11,7 +11,7 @@ import sys
 from ._compat import check_build, check_runtime
 
 ROOT = Path(__file__).resolve().parent
-NATIVE = ("_fp8_qdq_sm80", "_fp8_qdq_sm80_d256", "_fp8_qdq_sm80_dkv", "_fp8_qdq_sm80_dkv_batch", "_fp8_qdq_cuda")
+NATIVE = ("_fp8_qdq_sm80_d192", "_fp8_qdq_sm80", "_fp8_qdq_sm80_d256", "_fp8_qdq_sm80_dkv", "_fp8_qdq_sm80_dkv_batch", "_fp8_qdq_cuda")
 INSTALL_HINT = (
     "Install the matching A100 qdq wheel, or build from source with "
     "QDQ_BUILD_FLASH_ATTN=1; "

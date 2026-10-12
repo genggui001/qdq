@@ -57,7 +57,10 @@ __global__ __launch_bounds__(128) void fwd_kernel(QdqCudaParams p) {
             }
             float sum=__fmul_rn(old.y,factor);
             if constexpr(BD>128) {
-                for(int sub=0;sub<(p.ln+63)/64;++sub) {
+                // Constant indices keep each probability in a register. The
+                // uniform guard preserves the original logical-tile sum order.
+                #pragma unroll
+                for(int sub=0;sub<4;++sub) if(sub<(p.ln+63)/64) {
                     float part=__fadd_rn(probs[sub*2],probs[sub*2+1]);
                     #pragma unroll
                     for(int step=16;step>0;step/=2)part=__fadd_rn(part,__shfl_xor_sync(0xffffffff,part,step));

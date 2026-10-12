@@ -851,7 +851,7 @@
     "csrc/flash_attn_fp8_qdq/fp8_qdq_cuda/common.cuh": "d110e6b4d567e120f6bb61089faa8ba6b5b15ab4f5a0f64cc966a5366abbf88a",
     "csrc/flash_attn_fp8_qdq/fp8_qdq_cuda/dkv.cu": "c0726e0946c85e4ab3479a6c0de713c0e6ffc3e11a5541146e8c4ccc4b9f3a0f",
     "csrc/flash_attn_fp8_qdq/fp8_qdq_cuda/dq.cu": "61e1cf65c066d27f5366a782bbb69024b27a636e3632f79eec5ec5be4b154ae4",
-    "csrc/flash_attn_fp8_qdq/fp8_qdq_cuda/fwd.cu": "16cee98ac9d1729019b67d2e7fbc468fde27ca0b3e29f6528dd640a07f9aba5a",
+    "csrc/flash_attn_fp8_qdq/fp8_qdq_cuda/fwd.cu": "3800e4d3e15a837f6dcdedd4ed3a440d893f403565f5586caf558045192441bd",
     "csrc/flash_attn_fp8_qdq/fp8_qdq_cuda/params.h": "afd3c669b871e7c58e13d6a274877e04cfd96c701107a6539de21c36b9709c29"
   },
   "supported_runtimes": [

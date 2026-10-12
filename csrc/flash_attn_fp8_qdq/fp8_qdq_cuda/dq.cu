@@ -1,6 +1,36 @@
 #include "common.cuh"
 using namespace qdq_cuda;
 
+// Exact D256 dQ: 128 threads each copy eight 16-byte K/V segments.
+// Keep one global base per operand; row/stride and shared swizzles stay
+// outside the reverse-64 traversal. Each tile still consumes halves 0,32.
+struct DqCopy256 {
+    unsigned shared[8];
+    const BF* base;
+    int64_t stride;
+    int row;
+    bool aligned;
+    __device__ __forceinline__ void init(BF* dst,const BF* src,int first,int heads,int h) {
+        row=int(threadIdx.x)>>5;
+        int col=(int(threadIdx.x)&31)*8;
+        stride=int64_t(heads)*256;
+        base=src+int64_t(first+row)*stride+int64_t(h)*256+col;
+        aligned=((uintptr_t)src&15u)==0;
+        #pragma unroll
+        for(int i=0;i<8;++i)
+            shared[i]=unsigned(__cvta_generic_to_shared(dst+Mat<32,256>{}(row+4*i,col)));
+    }
+    __device__ __forceinline__ void issue(int start,int length) const {
+        #pragma unroll
+        for(int i=0;i<8;++i) {
+            const BF* g=base+int64_t(4*i)*stride;
+            int bytes=start+row+4*i<length?16:0;
+            asm volatile("cp.async.cg.shared.global [%0],[%1],16,%2;"::"r"(shared[i]),"l"(g),"r"(bytes):"memory");
+        }
+    }
+    __device__ __forceinline__ void advance(int rows) {base+=int64_t(rows)*stride;}
+};
+
 template<int BD,bool Extras,bool Padded>
 __global__ __launch_bounds__(128) void dq_kernel(QdqCudaParams p) {
     constexpr int BM=BD>128?32:64, BN=BD>128?32:64;
@@ -33,13 +63,26 @@ __global__ __launch_bounds__(128) void dq_kernel(QdqCudaParams p) {
     }
     stage<BM,BD,128,Padded>(sq,Q,mbase,qn,p.hq,h,p.d);stage<BM,BD,128,Padded>(so,O,mbase,qn,p.hq,h,p.d);wait_copy();
     int end=p.causal?min(kn,max(0,mbase+BM+kn-qn)):kn;
+    DqCopy256 kcopy,vcopy;
+    if constexpr(BD==256 && !Extras && !Padded) {
+        if(end>0) {
+            int first=((end+63)/64-1)*64;
+            kcopy.init(sk,K,first,p.hk,kh);vcopy.init(sv,V,first,p.hk,kh);
+        }
+    }
     for(int tile=(end+63)/64-1;tile>=0;--tile) {
         // Preserve the original reverse-64 traversal and ascending MMA K order.
         // Reducing physical storage does not reverse the two half tiles.
         #pragma unroll
         for(int sub=0;sub<64;sub+=BN) {
         int nbase=tile*64+sub;
-        stage<BN,BD,128,Padded>(sk,K,nbase,kn,p.hk,kh,p.d);stage<BN,BD,128,Padded>(sv,V,nbase,kn,p.hk,kh,p.d);wait_copy();
+        if constexpr(BD==256 && !Extras && !Padded) {
+            if(kcopy.aligned)kcopy.issue(nbase,kn);else stage<BN,BD,128,Padded>(sk,K,nbase,kn,p.hk,kh,p.d);
+            if(vcopy.aligned)vcopy.issue(nbase,kn);else stage<BN,BD,128,Padded>(sv,V,nbase,kn,p.hk,kh,p.d);
+        } else {
+            stage<BN,BD,128,Padded>(sk,K,nbase,kn,p.hk,kh,p.d);stage<BN,BD,128,Padded>(sv,V,nbase,kn,p.hk,kh,p.d);
+        }
+        wait_copy();
         auto scores=make_tensor<float>(shape(pc));clear(scores);stream_ss(prod,pa,pb,sQ,sK,scores);
         if constexpr(!Extras) {
             // Interior tiles do not need per-element causal/tail predicates.
@@ -77,6 +120,11 @@ __global__ __launch_bounds__(128) void dq_kernel(QdqCudaParams p) {
         }
         store_pairs<Mat<BM,BN>>(ss,ds,pc);
         __syncthreads();stream_ss(cons,ca,cb,sS,sKt,dq);__syncthreads();
+        if constexpr(BD==256 && !Extras && !Padded) {
+            // 0 -> 32, then 32 -> -64: retain ascending halves within
+            // each descending 64-key tile, including the final partial tile.
+            kcopy.advance(sub==0?32:-96);vcopy.advance(sub==0?32:-96);
+        }
         }
     }
     float scale=__fmul_rn(p.scale,*p.ks);

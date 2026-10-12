@@ -32,7 +32,7 @@ struct DkvCopy256 {
 
 template<int BD,int Rows,bool Extras,bool Padded>
 __device__ __forceinline__ void dkv_body(QdqCudaParams p,int qs,int ks,int qn,int kn,int tile,int nbase) {
-    constexpr int BM=BD>128?32:64,NW=BD>128?8:4,Threads=NW*32;
+    constexpr int BM=BD>128?32:64,NW=(BD>128 && Rows==64)?8:4,Threads=NW*32;
     bool head_first=((p.maxk+p.ln-1)/p.ln)*((p.ln+63)/64)<=65535;
     int h=head_first?blockIdx.x:blockIdx.y,kh=h/(p.hq/p.hk);
     const BF* Q=(const BF*)p.q+(int64_t)qs*p.hq*p.d;
@@ -144,8 +144,46 @@ cudaError_t launch_dkv(const QdqCudaParams& p,cudaStream_t s) {
     int tiles=((p.maxk+p.ln-1)/p.ln)*((p.ln+63)/64);dim3 grid=tiles<=65535?dim3(p.hq,tiles,p.batch):dim3(tiles,p.hq,p.batch);
     fn<<<grid,Threads,smem,s>>>(p);return cudaGetLastError();
 }
-cudaError_t qdq_dkv(const QdqCudaParams& p,cudaStream_t s) {
+
+// D192 LN160: two full 64-row CTAs and one true 32-row four-warp CTA.
+// The producer's Mma<2,2> spans 32 rows; all output rows retain query order.
+template<bool Tail>
+__global__ __launch_bounds__(Tail?128:256) void dkv192_tail_kernel(QdqCudaParams p) {
+    int qs,ks,qn,kn;if(!lengths(p,blockIdx.z,qs,ks,qn,kn))return;
+    bool head_first=((p.maxk+p.ln-1)/p.ln)*3<=65535;
+    int idx=head_first?blockIdx.y:blockIdx.x;
+    int tile=Tail?idx:idx/2;
+    int nbase=tile*160+(Tail?128:(idx%2)*64);
+    if(nbase>=kn)return;
+    dkv_body<192,Tail?32:64,false,false>(p,qs,ks,qn,kn,tile,nbase);
+}
+template<bool Tail>
+cudaError_t launch_dkv192_part(const QdqCudaParams& p,cudaStream_t s) {
+    constexpr int Rows=Tail?32:64,Threads=Tail?128:256;
+    constexpr int smem=2*(2*Rows*192+2*32*192+Rows*32)+32*16;
+    auto fn=dkv192_tail_kernel<Tail>;
+    auto err=cudaFuncSetAttribute(fn,cudaFuncAttributeMaxDynamicSharedMemorySize,smem);
+    if(err!=cudaSuccess)return err;
+    int logical=(p.maxk+159)/160,tiles=logical*(Tail?1:2);
+    bool head_first=logical*3<=65535;
+    dim3 grid=head_first?dim3(p.hq,tiles,p.batch):dim3(tiles,p.hq,p.batch);
+    fn<<<grid,Threads,smem,s>>>(p);return cudaGetLastError();
+}
+cudaError_t launch_dkv192_split(const QdqCudaParams& p,cudaStream_t s) {
+    auto err=launch_dkv192_part<false>(p,s);if(err!=cudaSuccess)return err;
+    return launch_dkv192_part<true>(p,s);
+}
+
+cudaError_t qdq_dkv(const QdqCudaParams& p,cudaStream_t s,int sm_count) {
     if(!p.tk||!p.maxk)return cudaSuccess;
+    // Actual packed K tokens give a lower bound on useful 32-row tail CTAs.
+    // Do not use maxK * batch: padding and loose maximum hints overestimate work.
+    // The split tail sustains two CTAs per SM; small query loops cannot amortize
+    // the additional launch. All decisions remain runtime host dispatch.
+    const int64_t tail_blocks=int64_t(p.tk/160)-(int64_t(p.batch)-1);
+    if(p.d==192 && p.ln==160 && !extras(p) && p.tq>=2048 && p.maxq>=2048
+       && tail_blocks>0 && tail_blocks*p.hq>=int64_t(2)*sm_count)
+        return launch_dkv192_split(p,s);
     if(p.d<=64)return p.d==64 ? (extras(p)?launch_dkv<64,true,false>(p,s):launch_dkv<64,false,false>(p,s)) : (extras(p)?launch_dkv<64,true,true>(p,s):launch_dkv<64,false,true>(p,s));
     if(p.d<=128)return p.d==128 ? (extras(p)?launch_dkv<128,true,false>(p,s):launch_dkv<128,false,false>(p,s)) : (extras(p)?launch_dkv<128,true,true>(p,s):launch_dkv<128,false,true>(p,s));
     // Exact D192 is a finite AOT variant; sequence lengths stay runtime.

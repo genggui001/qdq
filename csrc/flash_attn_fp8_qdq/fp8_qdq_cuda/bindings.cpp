@@ -81,7 +81,7 @@ void run(const std::string& operation,const Tensors& t,const std::vector<int64_t
         TORCH_CHECK(p.history||!p.tq||!p.tk,"Backward history required");
         if(operation=="backward"||operation=="delta")C10_CUDA_CHECK(qdq_delta(p,stream));
         if(operation=="backward"||operation=="dq")C10_CUDA_CHECK(qdq_dq(p,stream));
-        if(operation=="backward"||operation=="dkv")C10_CUDA_CHECK(qdq_dkv(p,stream));
+        if(operation=="backward"||operation=="dkv")C10_CUDA_CHECK(qdq_dkv(p,stream,props->multiProcessorCount));
         if(operation=="backward"||operation=="reduce")C10_CUDA_CHECK(qdq_reduce(p,stream));
     }
 }

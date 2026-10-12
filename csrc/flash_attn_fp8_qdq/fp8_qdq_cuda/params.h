@@ -20,5 +20,5 @@ cudaError_t qdq_quantize(const QdqCudaParams&, const void*, const void*, const v
 cudaError_t qdq_delta(const QdqCudaParams&, cudaStream_t);
 cudaError_t qdq_reduce(const QdqCudaParams&, cudaStream_t);
 cudaError_t qdq_dq(const QdqCudaParams&, cudaStream_t);
-cudaError_t qdq_dkv(const QdqCudaParams&, cudaStream_t);
+cudaError_t qdq_dkv(const QdqCudaParams&, cudaStream_t, int sm_count);
 cudaError_t qdq_fwd(const QdqCudaParams&, cudaStream_t);

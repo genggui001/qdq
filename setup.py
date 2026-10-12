@@ -14,11 +14,10 @@ PKG = ROOT / "src/qdq/flash_attn"
 extensions, commands, options = [], {}, {}
 if os.environ.get("QDQ_BUILD_FLASH_ATTN") == "1":
     import torch
-    import triton
     from torch.utils.cpp_extension import BuildExtension, CUDAExtension, CUDA_HOME
 
     compat = runpy.run_path(str(PKG / "_compat.py"))
-    compat["check_runtime"](sys.platform, sys.version_info, torch.__version__, triton.__version__)
+    compat["check_runtime"](sys.platform, sys.version_info, torch.__version__)
     # Python tags alone cannot distinguish the two CPython 3.12 Torch ABIs.
     torch_tag = torch.__version__.split("+")[0].replace(".", "")
     cuda_tag = torch.version.cuda.replace(".", "")
@@ -27,9 +26,6 @@ if os.environ.get("QDQ_BUILD_FLASH_ATTN") == "1":
     for relative, expected in manifest["vendored_source_sha256"].items():
         if hashlib.sha256((ROOT / relative).read_bytes()).hexdigest() != expected:
             raise RuntimeError(f"Frozen attention source changed: {relative}")
-    tool = Path(os.environ.get("QDQ_FLASH_ATTN_PTXAS") or PKG / "_tools/ptxas").expanduser().resolve()
-    if not tool.is_file() or hashlib.sha256(tool.read_bytes()).hexdigest() != manifest["ptxas_sha256"]:
-        raise RuntimeError("Set QDQ_FLASH_ATTN_PTXAS to the qualified NVIDIA Linux x86_64 PTXAS 13.3.33 (see docs/flash_attn.md)")
     os.environ["TORCH_CUDA_ARCH_LIST"] = "8.0"
     os.environ.setdefault("MAX_JOBS", "2")
     target = Path(CUDA_HOME) / "targets/x86_64-linux" if CUDA_HOME else None
@@ -42,6 +38,7 @@ if os.environ.get("QDQ_BUILD_FLASH_ATTN") == "1":
     backward_flags = ["-O3", "-std=c++17", "--expt-relaxed-constexpr", "--fmad=false", "-lineinfo", "-Xptxas=-v"]
     native_root = ROOT / "csrc/flash_attn_fp8_qdq"
     for stem, directory, files, forward in [
+        ("_fp8_qdq_cuda", "fp8_qdq_cuda", ["bindings.cpp", "aux.cu", "dq.cu", "dkv.cu", "fwd.cu"], False),
         ("_fp8_qdq_sm80", "fp8_qdq", ["qdq_fwd.cu"], True),
         ("_fp8_qdq_sm80_d256", "fp8_qdq_d256", ["qdq_fwd.cu"], True),
         ("_fp8_qdq_sm80_dkv", "fp8_qdq_dkv", ["qdq_dkv.cpp", "qdq_dkv_kernel.cu"], False),
@@ -57,21 +54,15 @@ if os.environ.get("QDQ_BUILD_FLASH_ATTN") == "1":
     class AttentionBuild(BuildExtension):
         def run(self):
             super().run()
-            # Editable builds also need the tool/manifest beside the source Python files.
+            # Editable builds also need the build manifest beside the Python files.
             dest = PKG if self.inplace or getattr(self, "editable_mode", False) else Path(self.build_lib) / "qdq/flash_attn"
             dest.mkdir(parents=True, exist_ok=True)
-            tools = dest / "_tools"
-            tools.mkdir(exist_ok=True)
-            target_tool = tools / "ptxas"
-            if tool != target_tool.resolve():
-                shutil.copy2(tool, target_tool)
-            target_tool.chmod(0o755)
             native_hashes = {}
             for ext in self.extensions:
                 path = Path(self.get_ext_fullpath(ext.name))
                 native_hashes[ext.name.rsplit(".", 1)[1]] = hashlib.sha256(path.read_bytes()).hexdigest()
             build = dict(build_mode="source", build_torch=torch.__version__,
-                         build_python=list(sys.version_info[:2]), build_triton=triton.__version__,
+                         build_python=list(sys.version_info[:2]), backend="cuda-cpp-aot",
                          build_cuda=torch.version.cuda,
                          cxx11_abi=torch._C._GLIBCXX_USE_CXX11_ABI, native_sha256=native_hashes,
                          nvcc_forward_flags=forward_flags, nvcc_backward_flags=backward_flags, sm=80)

@@ -1,0 +1,113 @@
+#include "common.cuh"
+using namespace qdq_cuda;
+
+template<int BD,int Rows,bool Extras>
+__device__ __forceinline__ void dkv_body(QdqCudaParams p,int qs,int ks,int qn,int kn,int tile,int nbase) {
+    constexpr int BM=BD>128?32:64,NW=BD>128?8:4,Threads=NW*32;
+    bool head_first=((p.maxk+p.ln-1)/p.ln)*((p.ln+63)/64)<=65535;
+    int h=head_first?blockIdx.x:blockIdx.y,kh=h/(p.hq/p.hk);
+    const BF* Q=(const BF*)p.q+(int64_t)qs*p.hq*p.d;
+    const BF* O=(const BF*)p.dout+(int64_t)qs*p.hq*p.d;
+    const BF* K=(const BF*)p.k+(int64_t)ks*p.hk*p.d;
+    const BF* V=(const BF*)p.v+(int64_t)ks*p.hk*p.d;
+    extern __shared__ __align__(16) unsigned char storage[];
+    BF* sk=(BF*)storage;BF* sv=sk+Rows*BD;BF* sq=sv+Rows*BD;BF* so=sq+BM*BD;BF* sp=so+BM*BD;
+    float4* fields=(float4*)(sp+Rows*BM);
+    auto sK=make_tensor(make_smem_ptr(sk),Mat<Rows,BD>{});auto sV=make_tensor(make_smem_ptr(sv),Mat<Rows,BD>{});
+    auto sQ=make_tensor(make_smem_ptr(sq),Mat<BM,BD>{});auto sO=make_tensor(make_smem_ptr(so),Mat<BM,BD>{});
+    auto sQt=make_tensor(make_smem_ptr(sq),Trans<BM,BD>{});auto sOt=make_tensor(make_smem_ptr(so),Trans<BM,BD>{});
+    auto sP=make_tensor(make_smem_ptr(sp),Mat<Rows,BM>{});
+    Mma<NW/2,2> prod;Mma<NW/4,4> cons;
+    auto pc=prod.get_slice(threadIdx.x).partition_C(make_identity_tensor(Shape<Int<Rows>,Int<BM>>{}));
+    auto cc=cons.get_slice(threadIdx.x).partition_C(make_identity_tensor(Shape<Int<Rows>,Int<BD>>{}));
+    auto pa=make_tiled_copy_A(NormalCopy{},prod);auto pb=make_tiled_copy_B(NormalCopy{},prod);
+    auto ca=make_tiled_copy_A(NormalCopy{},cons);auto cb=make_tiled_copy_B(TransCopy{},cons);
+    auto dk=make_tensor<float>(shape(cc));auto dv=make_tensor<float>(shape(cc));clear(dk);clear(dv);
+    float alpha=__fmul_rn(__fmul_rn(*p.qs,*p.ks),p.scale),vs=*p.vs;
+    float slope=Extras&&p.slopes?p.slopes[blockIdx.z*p.slope_batch+h]:0.f;
+    int nlimit=min(kn,(tile+1)*p.ln);
+    stage<Rows,BD,Threads>(sk,K,nbase,nlimit,p.hk,kh,p.d);stage<Rows,BD,Threads>(sv,V,nbase,nlimit,p.hk,kh,p.d);wait_copy();
+    int first=p.causal?max(0,nbase+qn-kn)/BM*BM:0;
+    for(int start=first;start<qn;start+=BM) {
+        stage<BM,BD,Threads>(sq,Q,start,qn,p.hq,h,p.d);stage<BM,BD,Threads>(so,O,start,qn,p.hq,h,p.d);
+        if(threadIdx.x<BM) {
+            int m=start+threadIdx.x;float lse=CUDART_INF_F,delta=0.f,maximum=-CUDART_INF_F;
+            if(m<qn) {lse=p.lse[(int64_t)h*p.tq+qs+m];delta=p.delta[(int64_t)(qs+m)*p.hq+h];}
+            if(lse==-CUDART_INF_F)lse=CUDART_INF_F;
+            if(m<qn&&tile*p.ln<kn&&(!p.causal||tile*p.ln<=m+kn-qn))maximum=p.history[((int64_t)tile*p.hq+h)*p.tq+qs+m];
+            fields[threadIdx.x]=make_float4(lse,delta,maximum==-CUDART_INF_F?0.f:maximum,ex2(__fsub_rn(__fsub_rn(maximum,lse),8.f)));
+        }
+        wait_copy();
+        auto raw=make_tensor<float>(shape(pc));clear(raw);stream_ss(prod,pa,pb,sK,sQ,raw);
+        #pragma unroll
+        for(int i=0;i<size(raw);++i) {
+            if constexpr(!Extras) {
+                int r=get<0>(pc(i)),c=get<1>(pc(i));float deriv;
+                raw(i)=nbase+r<nlimit?score<false>(raw(i),alpha,start+c,nbase+r,qn,kn,0.f,p,deriv):-CUDART_INF_F;
+            }
+        }
+        auto dp=make_tensor<float>(shape(pc));clear(dp);stream_ss(prod,pa,pb,sV,sO,dp);
+        auto ds=make_tensor<BF>(shape(pc));
+        #pragma unroll
+        for(int i=0;i<size(raw);++i) {
+            int r=get<0>(pc(i)),c=get<1>(pc(i)),m=start+c,n=nbase+r;
+            float deriv=1.f,sc=raw(i);
+            if constexpr(Extras)sc=n<nlimit?score<true>(raw(i),alpha,m,n,qn,kn,slope,p,deriv):-CUDART_INF_F;
+            float4 f=fields[c];float diff;
+            if constexpr(Extras) {
+                float grad=__fmul_rn(dp(i),vs);
+                if(p.dropout>0)grad=keep(p,h,qs+m,n)?__fdividef(grad,1.f-p.dropout):0.f;
+                diff=__fsub_rn(grad,f.y);
+            } else diff=__fmaf_rn(dp(i),vs,-f.y);
+            ds(i)=BF(__fmul_rn(__fmul_rn(ex2(__fsub_rn(sc,f.x)),diff),deriv));
+            raw(i)=sc;
+        }
+        store_pairs<Mat<Rows,BM>>(sp,ds,pc);
+        __syncthreads();stream_ss(cons,ca,cb,sP,sQt,dk);__syncthreads();
+        auto probs=make_tensor<BF>(shape(pc));
+        #pragma unroll
+        for(int i=0;i<size(raw);++i) {
+            int r=get<0>(pc(i)),c=get<1>(pc(i));float4 f=fields[c];
+            float pq=__fmul_rn(quant_p(ex2(__fadd_rn(__fsub_rn(raw(i),f.z),8.f))),f.w);
+            if constexpr(Extras)if(p.dropout>0)pq=keep(p,h,qs+start+c,nbase+r)?__fdividef(pq,1.f-p.dropout):0.f;
+            probs(i)=BF(pq);
+        }
+        store_pairs<Mat<Rows,BM>>(sp,probs,pc);
+        __syncthreads();stream_ss(cons,ca,cb,sP,sOt,dv);__syncthreads();
+    }
+    float scale=__fmul_rn(p.scale,*p.qs);
+    #pragma unroll
+    for(int i=0;i<size(dk);++i) {
+        int n=nbase+get<0>(cc(i)),d=get<1>(cc(i));
+        if(n<nlimit&&d<p.d) {int64_t off=((int64_t)(ks+n)*p.hq+h)*p.d+d;p.dkp[off]=__fmul_rn(dk(i),scale);p.dvp[off]=dv(i);}
+    }
+}
+template<int BD,bool Extras>
+__global__ __launch_bounds__(BD>128?256:128) void dkv_kernel(QdqCudaParams p) {
+    int qs,ks,qn,kn;if(!lengths(p,blockIdx.z,qs,ks,qn,kn))return;
+    int parts=(p.ln+63)/64;bool head_first=((p.maxk+p.ln-1)/p.ln)*parts<=65535;
+    int idx=head_first?blockIdx.y:blockIdx.x,tile=idx/parts,sub=idx%parts,nbase=tile*p.ln+sub*64;
+    if(nbase>=kn)return;
+    // The eight-warp producer spans 64 K rows. A 32-row allocation would
+    // alias its extra warp rows with other shared buffers. Keep 64 physical
+    // rows for BD256 tails, and mask every access at the logical tile edge.
+    if constexpr(BD>128)dkv_body<BD,64,Extras>(p,qs,ks,qn,kn,tile,nbase);
+    else {
+        if(p.ln-sub*64==32)dkv_body<BD,32,Extras>(p,qs,ks,qn,kn,tile,nbase);
+        else dkv_body<BD,64,Extras>(p,qs,ks,qn,kn,tile,nbase);
+    }
+}
+template<int BD,bool Extras>
+cudaError_t launch_dkv(const QdqCudaParams& p,cudaStream_t s) {
+    constexpr int BM=BD>128?32:64,Threads=BD>128?256:128;
+    constexpr int smem=2*(2*64*BD+2*BM*BD+64*BM)+BM*16;
+    auto fn=dkv_kernel<BD,Extras>;auto err=cudaFuncSetAttribute(fn,cudaFuncAttributeMaxDynamicSharedMemorySize,smem);if(err!=cudaSuccess)return err;
+    int tiles=((p.maxk+p.ln-1)/p.ln)*((p.ln+63)/64);dim3 grid=tiles<=65535?dim3(p.hq,tiles,p.batch):dim3(tiles,p.hq,p.batch);
+    fn<<<grid,Threads,smem,s>>>(p);return cudaGetLastError();
+}
+cudaError_t qdq_dkv(const QdqCudaParams& p,cudaStream_t s) {
+    if(!p.tk||!p.maxk)return cudaSuccess;
+    if(p.d<=64)return extras(p)?launch_dkv<64,true>(p,s):launch_dkv<64,false>(p,s);
+    if(p.d<=128)return extras(p)?launch_dkv<128,true>(p,s):launch_dkv<128,false>(p,s);
+    return extras(p)?launch_dkv<256,true>(p,s):launch_dkv<256,false>(p,s);
+}

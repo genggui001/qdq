@@ -1,0 +1,119 @@
+#include "common.cuh"
+using namespace qdq_cuda;
+
+template<int BD,bool Extras>
+__global__ __launch_bounds__(128) void fwd_kernel(QdqCudaParams p) {
+    constexpr int BM=32;
+    int qs,ks,qn,kn,b=blockIdx.z,h=blockIdx.y,kh=h/(p.hq/p.hk);
+    if(!lengths(p,b,qs,ks,qn,kn))return;
+    int mbase=((p.maxq+BM-1)/BM-1-blockIdx.x)*BM;if(mbase>=qn)return;
+    const BF* Q=(const BF*)p.q+(int64_t)qs*p.hq*p.d;
+    const BF* K=(const BF*)p.k+(int64_t)ks*p.hk*p.d;
+    const BF* V=(const BF*)p.v+(int64_t)ks*p.hk*p.d;
+    extern __shared__ __align__(16) unsigned char storage[];
+    BF* sq=(BF*)storage;BF* sk=sq+BM*BD;BF* sv=sk+64*BD;BF* sp=sv+64*BD;
+    float* scores=(float*)(sp+BM*64);float4* state=(float4*)(scores+BM*256);
+    auto sQ=make_tensor(make_smem_ptr(sq),Mat<BM,BD>{});auto sK=make_tensor(make_smem_ptr(sk),Mat<64,BD>{});
+    auto sVt=make_tensor(make_smem_ptr(sv),Trans<64,BD>{});auto sP=make_tensor(make_smem_ptr(sp),Mat<BM,64>{});
+    Mma<2,2> prod;Mma<1,4> cons;
+    auto pc=prod.get_slice(threadIdx.x).partition_C(make_identity_tensor(Shape<Int<BM>,_64>{}));
+    auto cc=cons.get_slice(threadIdx.x).partition_C(make_identity_tensor(Shape<Int<BM>,Int<BD>>{}));
+    auto pa=make_tiled_copy_A(NormalCopy{},prod);auto pb=make_tiled_copy_B(NormalCopy{},prod);
+    auto ca=make_tiled_copy_A(NormalCopy{},cons);auto cb=make_tiled_copy_B(TransCopy{},cons);
+    auto out=make_tensor<float>(shape(cc));clear(out);
+    if(threadIdx.x<BM)state[threadIdx.x]=make_float4(-CUDART_INF_F,0.f,0.f,0.f);
+    stage<BM,BD,128>(sq,Q,mbase,qn,p.hq,h,p.d);wait_copy();
+    float alpha=__fmul_rn(__fmul_rn(*p.qs,*p.ks),p.scale),vs=*p.vs;
+    float slope=Extras&&p.slopes?p.slopes[b*p.slope_batch+h]:0.f;
+    int end=p.causal?min(kn,max(0,mbase+BM+kn-qn)):kn;
+    for(int tile=(end+p.ln-1)/p.ln-1;tile>=0;--tile) {
+        // Materialize just one logical FP8 tile, shared only inside this CTA.
+        for(int sub=0;sub<(p.ln+63)/64;++sub) {
+            int nbase=tile*p.ln+sub*64;
+            stage<64,BD,128>(sk,K,nbase,min(kn,(tile+1)*p.ln),p.hk,kh,p.d);wait_copy();
+            auto acc=make_tensor<float>(shape(pc));clear(acc);stream_ss(prod,pa,pb,sQ,sK,acc);
+            #pragma unroll
+            for(int i=0;i<size(acc);++i) {
+                int r=get<0>(pc(i)),c=get<1>(pc(i));float derivative;
+                float sc=score<Extras>(acc(i),alpha,mbase+r,nbase+c,qn,kn,slope,p,derivative);
+                scores[r*256+sub*64+c]=sub*64+c<p.ln?sc:-CUDART_INF_F;
+            }
+            __syncthreads();
+        }
+        // One warp per row; repeat over eight rows. Fixed reduction widths.
+        for(int row=threadIdx.x/32;row<BM;row+=4) {
+            int lane=threadIdx.x%32;float mx=-CUDART_INF_F;float probs[8];
+            #pragma unroll
+            for(int j=0;j<8;++j)mx=fmaxf(mx,lane+j*32<p.ln?scores[row*256+lane+j*32]:-CUDART_INF_F);
+            #pragma unroll
+            for(int step=16;step>0;step/=2)mx=fmaxf(mx,__shfl_xor_sync(0xffffffff,mx,step));
+            float4 old=state[row];mx=fmaxf(old.x,mx);float safe=mx==-CUDART_INF_F?0.f:mx;
+            float factor=ex2(__fsub_rn(old.x,safe));
+            #pragma unroll
+            for(int j=0;j<8;++j) {
+                int c=lane+j*32;float sc=c<p.ln?scores[row*256+c]:-CUDART_INF_F;
+                probs[j]=ex2(__fadd_rn(__fsub_rn(sc,safe),8.f));
+                if(c<p.ln)scores[row*256+c]=(Extras&&!keep(p,h,qs+mbase+row,tile*p.ln+c))?0.f:quant_p(probs[j]);
+            }
+            float sum=__fmul_rn(old.y,factor);
+            if constexpr(BD>128) {
+                for(int sub=0;sub<(p.ln+63)/64;++sub) {
+                    float part=__fadd_rn(probs[sub*2],probs[sub*2+1]);
+                    #pragma unroll
+                    for(int step=16;step>0;step/=2)part=__fadd_rn(part,__shfl_xor_sync(0xffffffff,part,step));
+                    sum=__fadd_rn(sum,part);
+                }
+            } else {
+                #pragma unroll
+                for(int step=4;step>0;step/=2) {
+                    #pragma unroll
+                    for(int j=0;j<step;++j)probs[j]=__fadd_rn(probs[j],probs[j+step]);
+                }
+                float part=probs[0];
+                #pragma unroll
+                for(int step=16;step>0;step/=2)part=__fadd_rn(part,__shfl_xor_sync(0xffffffff,part,step));
+                sum=__fadd_rn(sum,part);
+            }
+            if(lane==0) {
+                state[row]=make_float4(mx,sum,factor,0.f);
+                if(p.history&&mbase+row<qn)p.history[((int64_t)tile*p.hq+h)*p.tq+qs+mbase+row]=mx;
+            }
+        }
+        __syncthreads();
+        #pragma unroll
+        for(int i=0;i<size(out);++i)out(i)=__fmul_rn(out(i),state[int(get<0>(cc(i)))].z);
+        for(int sub=0;sub<(p.ln+63)/64;++sub) {
+            for(int i=threadIdx.x;i<BM*64;i+=128) {
+                int r=i/64,c=i%64;sp[Mat<BM,64>{}(r,c)]=BF(sub*64+c<p.ln?scores[r*256+sub*64+c]:0.f);
+            }
+            stage<64,BD,128>(sv,V,tile*p.ln+sub*64,min(kn,(tile+1)*p.ln),p.hk,kh,p.d);wait_copy();
+            stream_ss(cons,ca,cb,sP,sVt,out);__syncthreads();
+        }
+    }
+    #pragma unroll
+    for(int i=0;i<size(out);++i) {
+        int r=get<0>(cc(i)),d=get<1>(cc(i)),m=mbase+r;
+        if(m<qn&&d<p.d) {
+            float denom=state[r].y;float inv=denom>0?__fdividef(1.f,denom):0.f;
+            float value=__fmul_rn(out(i),__fdividef(__fmul_rn(inv,vs),1.f-p.dropout));
+            int64_t off=((int64_t)(qs+m)*p.hq+h)*p.d+d;
+            ((BF*)p.out)[off]=BF(value);if(p.out32)p.out32[off]=value;
+        }
+    }
+    if(threadIdx.x<BM&&mbase+threadIdx.x<qn) {
+        float4 f=state[threadIdx.x];
+        p.lse[(int64_t)h*p.tq+qs+mbase+threadIdx.x]=f.y>0?__fsub_rn(__fadd_rn(f.x,lg2(f.y)),8.f):-CUDART_INF_F;
+    }
+}
+template<int BD,bool Extras>
+cudaError_t launch_fwd(const QdqCudaParams& p,cudaStream_t s) {
+    constexpr int smem=2*(32*BD+2*64*BD+32*64)+32*256*4+32*16;
+    auto fn=fwd_kernel<BD,Extras>;auto err=cudaFuncSetAttribute(fn,cudaFuncAttributeMaxDynamicSharedMemorySize,smem);if(err!=cudaSuccess)return err;
+    fn<<<dim3((p.maxq+31)/32,p.hq,p.batch),128,smem,s>>>(p);return cudaGetLastError();
+}
+cudaError_t qdq_fwd(const QdqCudaParams& p,cudaStream_t s) {
+    if(!p.tq||!p.maxq)return cudaSuccess;
+    if(p.d<=64)return extras(p)?launch_fwd<64,true>(p,s):launch_fwd<64,false>(p,s);
+    if(p.d<=128)return extras(p)?launch_fwd<128,true>(p,s):launch_fwd<128,false>(p,s);
+    return extras(p)?launch_fwd<256,true>(p,s):launch_fwd<256,false>(p,s);
+}

@@ -1,5 +1,5 @@
 {
-  "version": "1.1.1",
+  "version": "1.2.0",
   "baseline_commit": "4b7b06e0be16fc336511b8037bd6f7ae39e18c75",
   "cutlass_commit": "dc4817921edda44a549197ff3a9dcf5df0636e7b",
   "baseline_sources": {
@@ -12,7 +12,6 @@
     "_fp8_qdq_sm80_dkv": "e99f89de70b5f4d8296508de52af50179d5bf4c1c883f122da2b36ef2e8b0c73",
     "_fp8_qdq_sm80_dkv_batch": "9973b4c2bf69be13976f5f123d9da614b7558ce9ee7c81eaf7f094f9404bdf89"
   },
-  "ptxas_sha256": "7fdd01a4cf50e30746da98989c9272a907f491e6fd7fecfda14642e4375f88fb",
   "runtime": {
     "python": "3.12",
     "torch": "2.9.1+cu128",
@@ -21,26 +20,21 @@
     "sm": 80
   },
   "changes": [
-    "standalone import namespace",
-    "fa3-only public mode validation",
-    "bundled pinned assembler and package-specific default cache",
-    "qdq.flash_attn namespace",
-    "lazy public entrypoints",
-    "optional native build",
-    "three separately built Python/Torch/CUDA environments",
-    "Triton 3.7.1 optimized assembler dispatch",
-    "native wheel/runtime ABI check"
+    "all attention kernels are ahead-of-time CUDA C++",
+    "sequence lengths and packing metadata are runtime parameters",
+    "identity STE and FA3 logical FP8 tile semantics retained",
+    "no attention Triton JIT or pinned runtime assembler",
+    "separate source builds for the three Python/Torch/CUDA environments"
   ],
-  "attention_version": "1.0.0",
+  "attention_version": "1.1.0",
   "standalone_release_commit": "a1fdf8134690f10e69248f2c2e8cfae13d1d98e3",
   "package_sha256": {
     "__init__.py": "0a9eaf4c0432f854f5c98187e89f74147402af3e3a00dace5e8d99b625a9caed",
     "__main__.py": "e5bac4b5316f447742b5fb6be43927793cfbfa1a864863e32af95960567c41ff",
-    "_compat.py": "7394d2337520f1638ba68fd6db9697f8ecf4646accf0e188f88f34dca6d94dcf",
-    "_compiler.py": "a90d7f60e5ba03e9d1000e9703a3fd4f5a8213c31261742aabf1248e531de2a8",
-    "_core.py": "ee649a83e0ed8f2975d2edfb323879edf2b55d0c34fa669945f47e580680c9c6",
-    "_runtime.py": "a54afc37295ff04d7efa306cdadd63a05fd5a4533fde5c34cff9a1cdcf196558",
-    "_triton.py": "44dd4c5741ba40efde76df5a724a487f776095d41744858e12006d06de629592",
+    "_compat.py": "731b2f1115a76a0854329daf3315dc3ae29245099762274e79663cf75bfb9d54",
+    "_core.py": "2af4f86ed8afe4071b5f12b6151127841c9a6bb9569b6fc3fb22a3752f5c0ced",
+    "_cuda.py": "2738d30cd7a71f824430a54de391bc842a82dea5bcaf0703108d672b0fd3aaf3",
+    "_runtime.py": "02fbc326b79483a0a8cff2c25bb080ea97bd6498951ac024fc982545446b55c2",
     "licenses/CUTLASS_LICENSE.txt": "80a7a18b73d41f64dd9ca881af35938f8de88b18c728703251f4c94d1299884d",
     "licenses/FlashAttention_LICENSE.txt": "8c9ccb96c065e706135b6cbad279b721da6156e51f3a5f27c6b3329af9416d73",
     "licenses/NVIDIA_LICENSE.txt": "088381bc2d891e719a2a9398645b00bb45f3b24231473a8283ac7e3e66b8a028"
@@ -851,7 +845,14 @@
     "third_party/flash_attn/src/rotary.h": "f000eba29dade79f629849ed5dbce654d475d61826142a0f94011506be3d2427",
     "third_party/flash_attn/src/softmax.h": "77e70b8d0dbe72f459ced29199a554a0d1e0559cad2370a2e5b5f1fa5faf73f1",
     "third_party/flash_attn/src/static_switch.h": "52da74dec74f8b9a26ef34bf4a311950c28c0c77b73eab8b9a169f8e65ae1616",
-    "third_party/flash_attn/src/utils.h": "abc6d4c73522af35f6c31be3938830b9474f620d7c8083168d80dab226a0fdc9"
+    "third_party/flash_attn/src/utils.h": "abc6d4c73522af35f6c31be3938830b9474f620d7c8083168d80dab226a0fdc9",
+    "csrc/flash_attn_fp8_qdq/fp8_qdq_cuda/aux.cu": "258ff53e2c857b7ec5a31eb13d2e5740af8d2f9426f81c2d6b6c59e305b2cdc7",
+    "csrc/flash_attn_fp8_qdq/fp8_qdq_cuda/bindings.cpp": "6b7cb8edf1ed0c7d694a0c0ec48d90cdf7d8bf025f68a5b2d5fbbc298dae0297",
+    "csrc/flash_attn_fp8_qdq/fp8_qdq_cuda/common.cuh": "858e867b629ca1288ad60c2f88c7d3e3ca886ea77a5756c1f9c7c84e17869761",
+    "csrc/flash_attn_fp8_qdq/fp8_qdq_cuda/dkv.cu": "61701c8e0a9a9a210828e38ad825f48be0b86be9399c5d31d4201a51bc679f83",
+    "csrc/flash_attn_fp8_qdq/fp8_qdq_cuda/dq.cu": "90137cebf4cca7f743a9aae7704d181c5d41a95e70ec66f59b302b3c1eddc93e",
+    "csrc/flash_attn_fp8_qdq/fp8_qdq_cuda/fwd.cu": "7dd3e3b28572917d9cf27b26df4fbb9f3db2c403210d93e146878d8b8a829d6e",
+    "csrc/flash_attn_fp8_qdq/fp8_qdq_cuda/params.h": "afd3c669b871e7c58e13d6a274877e04cfd96c701107a6539de21c36b9709c29"
   },
   "supported_runtimes": [
     {
@@ -875,5 +876,9 @@
       "cuda": "13.2",
       "sm": 80
     }
-  ]
+  ],
+  "implementation": "cuda-cpp-aot",
+  "runtime_compilation": false,
+  "length_specialization": false,
+  "migration_base_commit": "b30242132f641ab93a871a56f8c2165d98bb9b7b"
 }

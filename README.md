@@ -28,8 +28,7 @@ src/
 │   ├── flash_attn/          # 可选 A100 Attention 后端
 │   │   ├── __init__.py
 │   │   ├── _core.py
-│   │   ├── _triton.py
-│   │   ├── _compiler.py
+│   │   ├── _cuda.py
 │   │   └── _runtime.py
 │   ├── fp8_e4m3/
 │   │   ├── __init__.py
@@ -95,12 +94,13 @@ out = flash_attn_func_fp8_qdq(
 针对 `opencompass`、`megatron-next-torch-29`、`ms-swift-cuda-132`，提供固定构建脚本：
 
 ```bash
-python3 scripts/build_three_envs.py --ptxas /path/to/ptxas-13.3.33 --install
+python3 scripts/build_three_envs.py --install
 ```
 
 脚本为三个环境各自编译完整 wheel，在 A100 物理卡 6 跑全量测试，通过后再安装并复测。
 省略 `--install` 只做构建和隔离测试；不更换环境中的 Torch、Triton 或 CUDA。
-构建步骤、可选参数和 PTXAS 来源见上述 Attention 使用说明。
+Attention 采用提前编译的 CUDA C++；变化 pack 长度不触发 JIT，不再需要固定 PTXAS。
+构建步骤和可选参数见上述 Attention 使用说明。
 
 ## 使用
 

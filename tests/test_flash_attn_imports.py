@@ -31,7 +31,7 @@ import sys
 import torch
 class BlockAttention(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path=None, target=None):
-        if fullname.startswith(("qdq.flash_attn._triton", "qdq.flash_attn._compiler", "qdq.flash_attn._fp8_qdq", "flash_attn_fp8_qdq", "flash_attn.")):
+        if fullname.startswith(("qdq.flash_attn._cuda", "qdq.flash_attn._triton", "qdq.flash_attn._compiler", "qdq.flash_attn._fp8_qdq", "flash_attn_fp8_qdq", "flash_attn.")):
             raise ImportError("attention backend deliberately unavailable")
 sys.meta_path.insert(0, BlockAttention())
 import qdq
@@ -68,7 +68,7 @@ def test_missing_extension_reports_installation_hint(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("field,wrong", [
     ("build_python", [3, 9]), ("build_torch", "another-torch-wheel"),
-    ("build_triton", "another-triton"), ("cxx11_abi", None),
+    ("cxx11_abi", None),
 ])
 def test_wrong_wheel_rejected_before_native_load(monkeypatch, tmp_path, field, wrong):
     from qdq.flash_attn import _runtime

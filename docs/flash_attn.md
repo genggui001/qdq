@@ -1,111 +1,84 @@
 # A100 FlashAttention FP8 QDQ
 
-`qdq.flash_attn` 收入正式推荐版 v1.0.0 的两个训练接口，内核基线为
-`4b7b06e0be16fc336511b8037bd6f7ae39e18c75`，独立发行提交为
-`a1fdf8134690f10e69248f2c2e8cfae13d1d98e3`。安装后的实现不依赖独立
-`flash-attn-fp8-qdq` 或普通 `flash-attn` 包。
+qdq 1.2.0 将 Attention 的量化、前向和完整反向统一为提前编译的 CUDA C++。
+实现采用 FlashAttention 的 CuTe/CUTLASS、SM80 BF16 Tensor Core 和运行时长度参数组织，
+保留推荐版的 FP8 QKV/P QDQ、拆分 dQ/dK/dV 和 identity STE。
+不依赖独立 `flash-attn-fp8-qdq` 或普通 `flash-attn` 包。
 
-## 安装完整 A100 版本
+## 编译与安装
 
-验证环境均为 Linux x86_64、A100 / SM80：
+支持 Linux x86_64、A100 / SM80 和以下三个环境：
 
-| conda 环境 | Python | PyTorch | Triton | CUDA Toolkit |
-|---|---|---|---|---|
-| opencompass | 3.10 | 2.13.0+cu129 | 3.7.1 | 12.9 |
-| megatron-next-torch-29 | 3.12 | 2.9.1+cu128 | 3.5.1 | 12.8 |
-| ms-swift-cuda-132 | 3.12 | 2.13.0+cu132 | 3.7.1 | 13.2 |
+| conda 环境 | Python | PyTorch | CUDA Toolkit |
+|---|---|---|---|
+| opencompass | 3.10 | 2.13.0+cu129 | 12.9 |
+| megatron-next-torch-29 | 3.12 | 2.9.1+cu128 | 12.8 |
+| ms-swift-cuda-132 | 3.12 | 2.13.0+cu132 | 13.2 |
 
-每个环境分别从同一份 C++/CUDA 源码编译四个 `.so`，不跨环境复用扩展。
-wheel 文件名中的 build tag 标识 Torch/CUDA；导入 Attention 前还会核对构建清单中的
-Python、Torch、Triton 和 C++ ABI，装错 wheel 会报明确错误。
-Triton 3.5.1 / 3.7.1 均保留原 PTXAS 优化路径和 PTX 8.7 / SM80 校验。
+每个环境使用自己的 Python、PyTorch、nvcc 从源码编译五个 CUDA 扩展。
+wheel 的 build tag 标识 Torch/CUDA，导入前校验 Python、Torch 和 C++ ABI。
+源码和所需的 FlashAttention/CUTLASS 头文件包含在仓库及源码归档中。
 
-普通 `pip install -e .` 或 `pip wheel .` 保持现有轻量安装，
-可以导入新接口，但调用 Attention 需要显式构建/安装其后端。
-`[flash-attn]` extra 只约束 Python 依赖，不会自行启用 CUDA 扩展构建。
-
-完整 wheel 包含四个 CUDA 扩展、固定的 NVIDIA PTXAS 13.3.33 及许可证：
+在目标环境中构建：
 
 ```bash
-# 例：megatron-next-torch-29 环境；另两个环境必须用各自生成的 wheel。
-python -m pip install --no-deps qdq-1.1.1-1torch291cu128-cp312-cp312-linux_x86_64.whl
+QDQ_BUILD_FLASH_ATTN=1 CUDA_HOME="$CONDA_PREFIX" \
+CC=/usr/bin/gcc CXX=/usr/bin/g++ MAX_JOBS=2 \
+python -m pip wheel . --no-deps --no-build-isolation -w dist
+
+# 示例：只能用于相应的 megatron-next-torch-29 环境。
+python -m pip install --no-deps qdq-1.2.0-1torch291cu128-cp312-cp312-linux_x86_64.whl
 CUDA_VISIBLE_DEVICES=6 python -m qdq.flash_attn --check-cuda
 ```
 
-普通 `py3-none-any` wheel 不含这些可选二进制。上述 `6` 是本项目测试机获准使用的物理卡；
-应用应在启动 Python 前按实际设备分配设置。安装 wheel 不需要 nvcc；首次运行新形状
-仍需要 Triton JIT，应先 warmup 再计时或捕获 CUDA Graph。
+源码安装可将 `pip wheel` 换为 `pip install . --no-deps --no-build-isolation`，
+保留 `QDQ_BUILD_FLASH_ATTN=1`。普通 `pip install .` 仍是可选后端的轻量安装；
+`[flash-attn]` extra 不会自行触发 CUDA 构建。
+三个环境不能共用含 `.so` 的 editable 源码目录。
 
-源码构建使用所在环境匹配的 CUDA Toolkit 和 GCC 11。源码中附带了需要的 CUDA/CUTLASS 头文件。
-PTXAS 使用显式路径传入，在构建时校验 SHA256 后复制进 wheel，安装后不依赖该路径：
+Attention 的运行不再调用 Triton JIT，不要求或打包固定 PTXAS 13.3.33，
+安装完整 wheel 后不需要 nvcc。nvcc/PTXAS 仅在源码构建时使用所在环境的版本。
+项目中其他量化算子的 Triton/torch.compile 路径保持不变。
 
-```bash
-QDQ_BUILD_FLASH_ATTN=1 \
-QDQ_FLASH_ATTN_PTXAS=/path/to/ptxas-13.3.33 \
-CUDA_HOME=/path/to/cuda-12.8 CC=/usr/bin/gcc CXX=/usr/bin/g++ MAX_JOBS=2 \
-python -m pip wheel . --no-deps --no-build-isolation -w dist
-```
-
-工具也可从本项目完整 wheel 内的 `qdq/flash_attn/_tools/ptxas` 提取。
-可从已交付的独立 v1.0.0 包 `flash_attn_fp8_qdq/_tools/ptxas` 取得该工具；
-固定 SHA256 为 `7fdd01a4cf50e30746da98989c9272a907f491e6fd7fecfda14642e4375f88fb`。
-源码仓库不提交工具二进制，不会自动下载工具。源码归档重建也需要这个显式路径。
-全新 checkout 可以从 NVIDIA 官方 CUDA redistribution 归档取得它：
+### 三环境构建脚本
 
 ```bash
-mkdir -p /tmp/qdq-ptxas-13.3.33
-cd /tmp/qdq-ptxas-13.3.33
-curl -fL -o cuda_nvcc.tar.xz \
-  https://developer.download.nvidia.com/compute/cuda/redist/cuda_nvcc/linux-x86_64/cuda_nvcc-linux-x86_64-13.3.33-archive.tar.xz
-echo '93b098bda4a562ebf3541523ce82adc43f106a81dcf28bcbf8f0d8e093d1c66f  cuda_nvcc.tar.xz' | sha256sum -c -
-tar -xf cuda_nvcc.tar.xz cuda_nvcc-linux-x86_64-13.3.33-archive/bin/ptxas
-export QDQ_FLASH_ATTN_PTXAS=/tmp/qdq-ptxas-13.3.33/cuda_nvcc-linux-x86_64-13.3.33-archive/bin/ptxas
+# 复制干净源码、分别编译 wheel、隔离安装、跑整个 qdq 项目的全部测试。
+python3 scripts/build_three_envs.py
+
+# 每个 wheel 通过全量测试后再安装进对应 conda 环境，并复测。
+python3 scripts/build_three_envs.py --install
 ```
 
-这只提取固定 PTXAS，不替换三个环境中用于原生扩展编译的 nvcc。
-单环境开发安装时，把前面构建命令中的 `python -m pip wheel ...` 换为
-`python -m pip install -e . --no-deps --no-build-isolation`，保留其构建环境变量。
-三个环境使用不同编译产物；不要让它们共享同一个包含 `.so` 的 editable 源码目录。
+默认使用 `~/miniconda3/envs/` 下表列环境。GPU 测试只使用物理卡 6，
+以 UUID 限定可见设备并加文件锁；构建时隐藏 GPU。
+脚本不更换 Torch/Triton/CUDA。缺少 pytest 时只在测试目录安装测试依赖。
 
-### 固定三个环境的一键构建
+产物位于 `dist/three-envs/<时间戳>/<环境名>/`，包含 wheel、编译/测试日志、JUnit XML
+和隔离安装目录；`summary.json` 汇总结果。可用 `--output-dir` 指定新的输出目录、
+`--env` 选择环境、`--conda-root` 指定环境根目录、`--max-jobs` 限制编译并发。
+`--gpu-lock` 可复用实验锁，`--cache-root` 可复用其他量化算子的编译缓存。
+`--skip-tests` 只编译，不能和 `--install` 同用。
 
-项目提供 `scripts/build_three_envs.py`，默认使用 `~/miniconda3/envs/` 中的上述三个环境。
-脚本顺序执行：复制干净源码、调用各环境的 Python/nvcc 构建完整 wheel、隔离安装、执行全量测试和
-运行时自检。全量测试显式启用 Attention，出现失败或跳过均不通过验收。
-GPU 测试通过 `nvidia-smi --id=6` 取得物理卡 6 的 UUID，仅暴露该卡，测试进程加文件锁。
+`python -m qdq.flash_attn` 校验 Python/扩展哈希并报告
+`backend="cuda-cpp-aot"`、`runtime_compilation=false`、`length_specialization=false`。
+`--check-cuda` 才检查 GPU。普通 `import qdq` 不加载 Attention 扩展。
+公开模式仍只接受 `qdq_mode="fa3"`，`FLASH_ATTN_FP8_QDQ_BACKEND` 保持未设置或 `auto`。
 
-```bash
-cd /mnt/nas/home/genggui/code/nvfp4
+## 动态 pack 与长度
 
-# 编译三个环境并跑全部测试，产物按环境分目录保存。
-python3 scripts/build_three_envs.py --ptxas /path/to/ptxas-13.3.33
+`max_seqlen_q/k`、总 token 数、batch 数和 CUDA `cu_seqlens` 均是运行时参数。
+改变这些数值只改变 grid、循环边界和 workspace 大小，不生成新代码、不调用编译器，
+也不需要按 32K/64K 分桶。head_dim 的固定模板在构建 wheel 时已全部编译。
 
-# 完成上述验证后，自动安装进各自 conda 环境，再跑实际安装的全量测试。
-python3 scripts/build_three_envs.py --ptxas /path/to/ptxas-13.3.33 --install
-```
+`max_seqlen_q/k` 可以是实际最大值或更大的上界；实际访问根据每条序列的前缀边界掩码。
+更大的上界可能分配更多 workspace 或空 CTA，建议传入实际最大值。
+支持空序列、非整 tile 长度、dense 和 varlen。
+长度以 int32 表示，总 Q/K token 数须小于 INT_MAX，batch/head 数受 CUDA grid 限制，
+实际最大可运行长度还取决于显存。这里的“任意长度”不意味着无限显存。
 
-本机已有 `src/qdq/flash_attn/_tools/ptxas` 时可省略 `--ptxas`；也可设置
-`QDQ_FLASH_ATTN_PTXAS`。脚本不下载编译器、不更换 Torch/Triton/CUDA。
-缺少 pytest 时仅把 pytest 8.4.2 及依赖放在测试产物目录，不写入训练环境。
-
-默认输出为 `dist/three-envs/<时间戳>/<环境名>/`，含 `dist/`、编译日志、测试日志、JUnit XML、
-独立缓存及安装目录；根目录的 `summary.json` 汇总每个阶段的结果。
-`--output-dir` 可指定一个尚不存在的目录，避免旧产物污染；失败环境不会阻止后续环境继续尝试，
-但脚本最终返回非零状态。`--install` 仅对通过隔离验证的环境执行安装。
-
-可选参数：`--env opencompass`（可重复）、`--conda-root ~/miniconda3`、`--max-jobs 2`、
-`--gpu-lock /path/to/shared.lock`。`--skip-tests` 只编译，不能和 `--install` 同用。
-`--cache-root /path/to/cache` 可以复用按环境隔离的 JIT 缓存，仍然从零编译四个原生扩展。
-普通单环境源码构建命令仍然有效，需使用该环境自己的 Python 和 CUDA_HOME。
-
-`python -m qdq.flash_attn` 校验源码/扩展/工具的哈希并显示实际加载路径，
-只有加 `--check-cuda` 才会检查 GPU。普通 `import qdq` 不加载 Attention 内核或扩展。
-
-默认缓存为 `${XDG_CACHE_HOME:-~/.cache}/qdq/flash_attn/mma_v1`。
-`FLASH_ATTN_FP8_QDQ_MMA_CACHE_DIR` 可以指定可写缓存目录；
-`FLASH_ATTN_FP8_QDQ_MMA_PTXAS` 可以覆盖运行时工具路径，但必须满足相同哈希。
-这些环境变量应在首次调用 Attention 前设置。
-`FLASH_ATTN_FP8_QDQ_BACKEND` 保持未设置或 `auto`，公开模式仅接受 `qdq_mode="fa3"`。
+算子自身不因长度编译；外层 `torch.compile` 的 shape guard 或 CUDA Graph 的固定地址/shape
+约束属于调用框架，变化长度时不能直接复用旧 CUDA Graph。
 
 ## Dense 训练
 
@@ -151,17 +124,17 @@ Q/K 长度不同时使用与 FA2/FA3 一致的右下对齐 causal mask。全 mas
 
 输入/输出及最终 dQ/dK/dV 为 BF16。QKV 用 FP32 除以 scale、饱和到 ±448、以 nearest-even 舍入到 E4M3，码值无损存放在 BF16 中进行 A100 Tensor Core GEMM。QK/PV 累加和在线 softmax 状态为 FP32。送入 PV 的在线未归一化权重按 `P*256 -> E4M3` 舍入；分母保持未量化权重的 FP32 求和。后续 rescale、归一化和 value_scale 恢复遵循基线实现。
 
-QKV/P 量化采用 identity STE，running max/rescale 按基线语义 stop-gradient。反向保留拆分 dQ 与 dK/dV 设计。发布整理只调整模块命名、发行配置和 fa3-only 参数校验，不改变核函数算术和分块。
+QKV/P 量化采用 identity STE，running max/rescale 按基线语义 stop-gradient。反向保留拆分 dQ 与 dK/dV 设计。CUDA 迁移保持逻辑分块和 STE 定义；不同归约调度可能造成 FP32 舍入差异，以迁移验证结果为准。
 
 ## 已知数值限制
 
 正式版本号表示固定实现和安装交付，不代表修复已有数值偏差，也不承诺与 Hopper 逐位相同。
 
-2026-09-28 实测：相对 H20 原生 FA3 FP8，24 个常规前向案例误差中位数 0.5055%；105 个有效案例中位数 0.4381%，最坏 6.7007%（D256、Q193/K271、amp64）。3 个原生非有限案例未计入有效统计。
+以下为迁移前推荐版在 2026-09-28 的历史实测，不能当作 CUDA 迁移后的重新测量：相对 H20 原生 FA3 FP8，24 个常规前向案例误差中位数 0.5055%；105 个有效案例中位数 0.4381%，最坏 6.7007%（D256、Q193/K271、amp64）。3 个原生非有限案例未计入有效统计。
 
 相对独立 FP64 + identity-STE 参考，64K 普通输入 dQ/dK/dV relative-L2 为 0.2282%/0.2245%/0.2238%；一个 amp64 压力样本为 83.4888%/79.0706%/0.0784%，另一个种子的 dQ/dK 为 3.47%/3.25%。64K 近常量输入 dQ 仍约 5.82%。长序列精度采用首/中/尾 12 个 query 的 loss 和全部 KV，不代表全 loss 精度验证。原生 FA3 在所测版本不支持 FP8 backward；这些不是相对原生 FP8 backward 的误差。
 
-上述偏差保留在本发行版。实际训练应先验证模型输入和收敛表现。
+本次迁移不以修复上述偏差为目标。实际训练应先验证模型输入和收敛表现。
 
 ## 接入回归验证
 
@@ -174,7 +147,7 @@ CUDA_VISIBLE_DEVICES=6 QDQ_TEST_FLASH_ATTN=1 python -m pytest tests -q
 测试已安装的 wheel 时，增加 `-o pythonpath=` 并将仓库根目录加入 `PYTHONPATH`，
 避免 pytest 的 `src` 路径优先于被测安装包。
 
-性能和完整逐位对照在 `experiments/`，不属于 pip 公共 API。
+性能和完整张量对照在 `experiments/`，不属于 pip 公共 API。
 下面的冻结实验脚本仅允许本项目 A100 物理卡 6 的 UUID：
 它们依赖旧的独立 v1.0.0 包，需要在 `megatron-next-torch-29` 中执行。
 三个部署环境的完整构建和 pytest 验收使用前述 `scripts/build_three_envs.py`。
@@ -195,7 +168,59 @@ varlen、32K/64K、D256 Q193/K271 amp64 压力输入。使用相同输入和给�
 迁移保留 Tensor 返回值；`QDQResult` 仍用于原有单张量量化接口。
 量化尺度计算、TP 通信和校准由调用方负责。Attention 输出不会继承 Q 的 `main_grad`。
 
-## 1.1.1 三环境兼容验收
+## 1.2.0 CUDA 迁移验收
+
+2026-10-12，在 A100 物理卡 6 上对照原已安装 qdq 1.1.1 推荐版。
+这里的误差衡量 CUDA 迁移造成的额外变化，不是重新对照 H20 原生 FA3 FP8。
+
+三个部署环境分别从干净源码编译五个原生扩展并隔离安装 wheel，均通过全部 145 项测试，
+没有失败或跳过；包含整个 qdq 项目原有算子和 Attention。
+`opencompass` / `ms-swift-cuda-132` 各有 14 条上游 `torch.jit.script_method` 弃用警告。
+普通安装环境未被替换。
+
+三个环境均使用相同输入，对 28 个案例的输出、LSE、dQ、dK、dV 做完整张量对照：
+24 个案例的五项结果全部逐位一致，包括常规 D128/D256 的 32K/64K dense/varlen、
+长序列 amp64/近常量和 D256 Q193/K271 amp64。
+其余四个案例为 D64、D96、D192 和 local+softcap，存在归约舍入差异。
+相对旧推荐版的最坏 relative-L2：输出 0.001795%，dQ 0.012482%，
+dK 0.021770%，dV 0.023538%。非有限值的位置也逐项检查一致。
+
+动态长度测试在禁止 Triton JIT、C++ JIT 和子进程启动的条件下，连续运行 116 种不同的
+pack/长度组合，包含 32K/64K 边界的前后各一个 token，没有生成编译缓存。
+另外覆盖空序列、最大长度上界、非整 tile、GQA、dropout、窗口、ALiBi 和 softcap。
+动态测试的 Compute Sanitizer memcheck 为 11 项通过、0 memory errors；
+修复了 D192 的 LN160 尾部仅有 32 个逻辑行、但八 warp MMA 写入 64 个物理行时的越界。
+独立 FP64 参考验证 QKV/P identity STE，包含跨逻辑 P tile 的反向。
+
+配对速度使用 BF16、varlen、batch=1、Hq/Hkv=16/4、causal、Q=N/K=N+17，
+相同输入和给定 scale，预热后 CUDA Graph 交错采样 9 次并取 GPU F+B 中位数。
+不包含旧版第一次遇到长度时的 JIT 开销，也不包含调用方计算 scale 的开销。
+
+| head_dim | Q 长度 | 旧推荐版 F+B | CUDA 版 F+B | 时间增加 |
+|---|---:|---:|---:|---:|
+| 128 | 32768 | 112.06 ms | 121.47 ms | 8.4% |
+| 128 | 65536 | 445.26 ms | 480.67 ms | 8.0% |
+| 256 | 32768 | 371.78 ms | 421.69 ms | 13.4% |
+| 256 | 65536 | 1476.44 ms | 1680.44 ms | 13.8% |
+
+这四个速度案例的输出与 dQ/dK/dV 全部逐位一致。
+当前 CUDA 版解决了动态 pack 的反复编译问题，但预热后的速度仍慢于旧版，不能称为速度持平。
+
+NCU 硬件计数器实测 Q4096/K4113、同样的 head 配置：
+
+| kernel | registers/thread | 活跃 warp / 峰值 | Tensor pipe 活跃周期 / 峰值 | local load/store sectors |
+|---|---:|---:|---:|---:|
+| D128 dQ | 201 | 12.43% | 48.83% | 0 / 0 |
+| D256 dQ | 163 | 6.25% | 27.65% | 0 / 0 |
+| D256 dK/dV | 220 | 12.50% | 29.39% | 0 / 0 |
+
+同时检查全部 12 个新 dQ/dK/dV 模板的 SASS，LDL/STL 指令均为 0。
+被采样的这些 kernel 与 megatron 环境最终 wheel 的机器指令逐项一致。
+这些证据排除了所测 kernel 的 local spill，后续优化应重点检查 shared memory/寄存器占用、
+CTA 并发和流水线；低占用率本身不足以单独证明全部性能差距的来源。
+NCU 会改变采样条件，其 kernel 时长不与上述 CUDA Graph 配对时长混用。
+
+## 历史记录：1.1.1 三环境兼容验收
 
 2026-10-10，三个表列环境分别从源码编译四个原生扩展，各自通过全部 132 项 pytest，
 没有跳过 Attention。新增检查覆盖误装其他 Python/Torch/Triton/C++ ABI 的 wheel，

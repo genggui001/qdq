@@ -29,8 +29,6 @@ def main():
     parser.add_argument("--conda-root", type=Path, default=Path.home() / "miniconda3")
     parser.add_argument("--env", action="append", choices=ENVIRONMENTS,
                         help="only run selected environment(s); default: all three")
-    parser.add_argument("--ptxas", type=Path, default=Path(os.environ.get(
-        "QDQ_FLASH_ATTN_PTXAS", str(PROJECT / "src/qdq/flash_attn/_tools/ptxas"))))
     parser.add_argument("--output-dir", type=Path, default=PROJECT / "dist/three-envs" / datetime.now().strftime("%Y%m%d-%H%M%S"))
     parser.add_argument("--max-jobs", type=int, default=2)
     parser.add_argument("--cache-root", type=Path, help="reuse per-environment JIT caches under this directory; native .so builds stay clean")
@@ -41,10 +39,6 @@ def main():
     args = parser.parse_args()
     if args.max_jobs < 1 or (args.install and args.skip_tests):
         parser.error("--max-jobs must be positive; --install requires tests")
-    args.ptxas = args.ptxas.expanduser().resolve()
-    manifest = json.loads((PROJECT / "src/qdq/flash_attn/release_manifest.json").read_text())
-    if not args.ptxas.is_file() or hashlib.sha256(args.ptxas.read_bytes()).hexdigest() != manifest["ptxas_sha256"]:
-        parser.error("--ptxas must be the qualified NVIDIA PTXAS 13.3.33; see docs/flash_attn.md")
     output = args.output_dir.expanduser().resolve()
     output.mkdir(parents=True, exist_ok=False)
     selected = list(dict.fromkeys(args.env or ENVIRONMENTS))
@@ -92,10 +86,9 @@ def main():
             env = dict(os.environ, PATH=str(prefix / "bin") + ":" + os.environ["PATH"],
                        CUDA_HOME=str(prefix), CC="/usr/bin/gcc", CXX="/usr/bin/g++",
                        CUDA_VISIBLE_DEVICES="", MAX_JOBS=str(args.max_jobs), TORCH_CUDA_ARCH_LIST="8.0",
-                       QDQ_BUILD_FLASH_ATTN="1", QDQ_FLASH_ATTN_PTXAS=str(args.ptxas),
+                       QDQ_BUILD_FLASH_ATTN="1",
                        TRITON_CACHE_DIR=str(cache / "triton-cache"),
                        TORCHINDUCTOR_CACHE_DIR=str(cache / "inductor-cache"),
-                       FLASH_ATTN_FP8_QDQ_MMA_CACHE_DIR=str(cache / "mma-cache"),
                        FLASH_ATTN_FP8_QDQ_BACKEND="auto", PYTEST_DISABLE_PLUGIN_AUTOLOAD="1")
             env.pop("PYTHONPATH", None)
             env.pop("FLASH_ATTN_FP8_QDQ_MMA_PTXAS", None)

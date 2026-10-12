@@ -103,12 +103,7 @@ def test_cuda_graph_backward(d):
             y = fa.flash_attn_func_fp8_qdq(*xs, **opts)
             return y, *torch.autograd.grad(y, xs, dy)
         expected = run()
-        # Compatibility support must retain the optimized assembler path,
-        # not silently bypass it on a newer Triton version.
-        from qdq.flash_attn._core import _load_backend
-        backend = _load_backend()
-        compiler = backend._bwd_dq if d == 128 else backend._bwd_dkv_compiled
-        assert compiler.stats["loads"] > 0
+        assert runtime_info()["backend"] == "cuda-cpp-aot"
         stream.synchronize()
         graph = torch.cuda.CUDAGraph()
         with torch.cuda.graph(graph, stream=stream):
@@ -118,3 +113,44 @@ def test_cuda_graph_backward(d):
     stream.synchronize()
     for a, b in zip(captured, expected):
         torch.testing.assert_close(a, b, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("d,logical_k", [(64,160),(192,160),(256,128)])
+def test_independent_multitile_ste(d,logical_k):
+    torch.manual_seed(213800+d)
+    xs=[torch.randn(1,n,h,d,device="cuda",dtype=torch.bfloat16,requires_grad=True)
+        for n,h in ((37,4),(193,2),(193,2))]
+    opts=scales(xs)
+    y=fa.flash_attn_func_fp8_qdq(*xs,**opts,causal=True)
+    dy=torch.randn_like(y)
+    actual=torch.autograd.grad(y,xs,dy)
+    ref_xs=[x.detach().double().requires_grad_() for x in xs]
+    codes=[]
+    for x,s in zip(ref_xs,opts.values()):
+        z=x/s.double()
+        rounded=z.clamp(-448,448).float().to(torch.float8_e4m3fn).double()
+        codes.append((z+(rounded-z).detach()).transpose(1,2))
+    q,k,v=codes
+    k,v=[x.repeat_interleave(2,dim=1) for x in (k,v)]
+    score=(q@k.transpose(-1,-2))*opts["query_scale"].double()*opts["key_scale"].double()*d**-.5
+    mask=torch.arange(193,device="cuda")[None,:]<=torch.arange(37,device="cuda")[:,None]+156
+    score=score.masked_fill(~mask,-float("inf"))
+    maximum=torch.full_like(score[...,:1],-float("inf"))
+    denominator=torch.zeros_like(maximum)
+    numerator=torch.zeros_like(q)
+    for begin in reversed(range(0,193,logical_k)):
+        part=score[...,begin:begin+logical_k]
+        new_max=torch.maximum(maximum,part.amax(-1,keepdim=True)).detach()
+        safe=torch.where(torch.isfinite(new_max),new_max,0.)
+        rescale=(maximum-safe).exp()
+        prob=(part-safe).exp()*256
+        rounded=prob.float().to(torch.float8_e4m3fn).double()
+        pq=prob+(rounded-prob).detach()
+        denominator=denominator*rescale+prob.sum(-1,keepdim=True)
+        numerator=numerator*rescale+pq@v[...,begin:begin+logical_k,:]
+        maximum=new_max
+    reference=(numerator/denominator*opts["value_scale"].double()).transpose(1,2)
+    expected=torch.autograd.grad(reference,ref_xs,dy.double())
+    for a,b in zip((y,*actual),(reference,*expected)):
+        relative=(a.double()-b).norm()/b.norm()
+        assert relative<0.01,relative.item()

@@ -9,8 +9,8 @@ import torch
 def _load_backend():
     from ._runtime import check_environment
     check_environment()
-    from . import _triton
-    return _triton
+    from . import _cuda
+    return _cuda
 
 
 @lru_cache(maxsize=None)

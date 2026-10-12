@@ -4,7 +4,6 @@ Uses the public entrypoints, given scales, warmup and interleaved CUDA-event tim
 This archived qualification suite is restricted to the authorized A100 GPU6.
 """
 import argparse
-import ast
 import gc
 import hashlib
 import itertools
@@ -21,6 +20,7 @@ parser.add_argument("--cases", type=Path, default=Path(__file__).with_name("flas
 parser.add_argument("--output", type=Path, required=True)
 parser.add_argument("--timing-only", action="store_true")
 parser.add_argument("--no-timing", action="store_true")
+parser.add_argument("--max-relative-error", type=float, default=0.001, help="maximum relative L2 difference from the frozen recommended baseline")
 args = parser.parse_args()
 assert os.environ.get("CUDA_VISIBLE_DEVICES") == "GPU-bf853058-3fc4-6484-e2e2-c5a4e53e12ab"
 assert "FLASH_ATTN_FP8_QDQ_MMA_PTXAS" not in os.environ
@@ -42,14 +42,26 @@ assert hashlib.sha256(original_source).hexdigest() == "e94ba79e68ddc58aa88aeffd8
 args.output.parent.mkdir(parents=True, exist_ok=True)
 
 
-def nodes(source):
-    return {n.name: ast.dump(n) for n in ast.parse(source).body
-            if isinstance(n, (ast.FunctionDef, ast.ClassDef)) and n.name.startswith("_")}
+def difference(a, b):
+    if torch.equal(a, b):
+        return dict(bitwise_equal=True, relative_l2=0.0, max_abs=0.0)
+    error, norm, maximum = 0., 0., 0.
+    a, b = a.flatten(), b.flatten()
+    for offset in range(0, a.numel(), 1048576):
+        x, y = a[offset:offset+1048576].double(), b[offset:offset+1048576].double()
+        finite = torch.isfinite(y)
+        assert torch.equal(torch.isfinite(x), finite), "Finite masks differ"
+        assert torch.equal(x[~finite], y[~finite]), "Nonfinite values differ"
+        dx = x[finite] - y[finite]
+        error += dx.square().sum().item()
+        norm += y[finite].square().sum().item()
+        if dx.numel():
+            maximum = max(maximum, dx.abs().max().item())
+    return dict(bitwise_equal=False, relative_l2=(error/max(norm, 1e-300))**0.5, max_abs=maximum)
 
 
-assert nodes(original_source) == nodes(Path(released.__file__).read_text())
 result = dict(runtime=runtime_info(verify_hashes=True, check_cuda=True),
-              kernel_and_autograd_ast_identical=True, functional=[], timing=[])
+              comparison="CUDA C++ migration vs frozen recommended baseline", functional=[], timing=[])
 cases = json.loads(args.cases.read_text())["speed"]
 pressure = [dict(name="d256_q193_k271_amp64", qlens=[193], klens=[271], d=256,
                  hq=8, hk=2, varlen=True, causal=True, family="amp64", options={})]
@@ -97,10 +109,10 @@ if not args.timing_only:
         actual = forward(release, c, xs, opts, True)
         ag = torch.autograd.grad(actual[0], xs, dy)
         pairs = list(zip(["output", "lse", "dq", "dk", "dv"], [*actual[:2], *ag], [*expected[:2], *eg]))
-        equality = {name: torch.equal(a, b) for name, a, b in pairs}
-        assert all(equality.values()), (c["name"], equality)
+        metrics = {name: difference(a, b) for name, a, b in pairs}
+        assert all(m["relative_l2"] <= args.max_relative_error for m in metrics.values()), (c["name"], metrics)
         assert all(torch.isfinite(x).all() for x in (actual[0], *ag))
-        result["functional"].append(dict(name=c["name"], seed=4091000+ci, bitwise_equal=equality))
+        result["functional"].append(dict(name=c["name"], seed=4091000+ci, metrics=metrics))
         save()
         print("verified", c["name"], flush=True)
         del xs, opts, dy, expected, eg, actual, ag, pairs
@@ -149,6 +161,6 @@ if not args.no_timing:
                                      release_over_baseline_fb=med["release"]["fb"] / med["baseline"]["fb"]))
         save()
         print("timed", c["name"], med, flush=True)
-result["compiler_stats"] = {"dq": released._bwd_dq.stats, "dkv": released._bwd_dkv_compiled.stats}
+result["runtime_compilation"] = False
 result["completed"] = True
 save()

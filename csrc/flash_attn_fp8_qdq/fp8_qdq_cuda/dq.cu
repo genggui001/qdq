@@ -31,6 +31,41 @@ struct DqCopy256 {
     __device__ __forceinline__ void advance(int rows) {base+=int64_t(rows)*stride;}
 };
 
+// Exact D192: six 16-byte segments per thread have a three-phase
+// row/column pattern. Segments i+3 repeat column i, sixteen rows later.
+struct DqCopy192 {
+    unsigned shared[6];
+    const BF* base[3];
+    int row[3];
+    int64_t stride;
+    bool aligned;
+    __device__ __forceinline__ void init(BF* dst,const BF* src,int first,int heads,int h) {
+        stride=int64_t(heads)*192;
+        aligned=((uintptr_t)src&15u)==0;
+        #pragma unroll
+        for(int j=0;j<3;++j) {
+            unsigned index=unsigned(threadIdx.x)*8+j*1024;
+            row[j]=index/192;
+            int col=index%192;
+            base[j]=src+int64_t(first+row[j])*stride+int64_t(h)*192+col;
+            shared[j]=unsigned(__cvta_generic_to_shared(dst+Mat<32,192>{}(row[j],col)));
+            shared[j+3]=unsigned(__cvta_generic_to_shared(dst+Mat<32,192>{}(row[j]+16,col)));
+        }
+    }
+    __device__ __forceinline__ void issue(int start,int length) const {
+        #pragma unroll
+        for(int i=0;i<6;++i) {
+            const BF* g=base[i%3]+int64_t((i/3)*16)*stride;
+            int bytes=start+row[i%3]+(i/3)*16<length?16:0;
+            asm volatile("cp.async.cg.shared.global [%0],[%1],16,%2;"::"r"(shared[i]),"l"(g),"r"(bytes):"memory");
+        }
+    }
+    __device__ __forceinline__ void advance(int rows) {
+        #pragma unroll
+        for(int j=0;j<3;++j)base[j]+=int64_t(rows)*stride;
+    }
+};
+
 template<int BD,bool Extras,bool Padded>
 __global__ __launch_bounds__(128) void dq_kernel(QdqCudaParams p) {
     constexpr int BM=BD>128?32:64, BN=BD>128?32:64;
@@ -63,8 +98,8 @@ __global__ __launch_bounds__(128) void dq_kernel(QdqCudaParams p) {
     }
     stage<BM,BD,128,Padded>(sq,Q,mbase,qn,p.hq,h,p.d);stage<BM,BD,128,Padded>(so,O,mbase,qn,p.hq,h,p.d);wait_copy();
     int end=p.causal?min(kn,max(0,mbase+BM+kn-qn)):kn;
-    DqCopy256 kcopy,vcopy;
-    if constexpr(BD==256 && !Extras && !Padded) {
+    std::conditional_t<BD==192,DqCopy192,DqCopy256> kcopy,vcopy;
+    if constexpr((BD==192 || BD==256) && !Extras && !Padded) {
         if(end>0) {
             int first=((end+63)/64-1)*64;
             kcopy.init(sk,K,first,p.hk,kh);vcopy.init(sv,V,first,p.hk,kh);
@@ -76,7 +111,7 @@ __global__ __launch_bounds__(128) void dq_kernel(QdqCudaParams p) {
         #pragma unroll
         for(int sub=0;sub<64;sub+=BN) {
         int nbase=tile*64+sub;
-        if constexpr(BD==256 && !Extras && !Padded) {
+        if constexpr((BD==192 || BD==256) && !Extras && !Padded) {
             if(kcopy.aligned)kcopy.issue(nbase,kn);else stage<BN,BD,128,Padded>(sk,K,nbase,kn,p.hk,kh,p.d);
             if(vcopy.aligned)vcopy.issue(nbase,kn);else stage<BN,BD,128,Padded>(sv,V,nbase,kn,p.hk,kh,p.d);
         } else {
@@ -120,7 +155,7 @@ __global__ __launch_bounds__(128) void dq_kernel(QdqCudaParams p) {
         }
         store_pairs<Mat<BM,BN>>(ss,ds,pc);
         __syncthreads();stream_ss(cons,ca,cb,sS,sKt,dq);__syncthreads();
-        if constexpr(BD==256 && !Extras && !Padded) {
+        if constexpr((BD==192 || BD==256) && !Extras && !Padded) {
             // 0 -> 32, then 32 -> -64: retain ascending halves within
             // each descending 64-key tile, including the final partial tile.
             kcopy.advance(sub==0?32:-96);vcopy.advance(sub==0?32:-96);

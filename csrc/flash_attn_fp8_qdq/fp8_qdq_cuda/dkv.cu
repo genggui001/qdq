@@ -1,6 +1,35 @@
 #include "common.cuh"
 using namespace qdq_cuda;
 
+// AOT exact-D256 path: retain one global base per operand and advance it
+// across query tiles. Shared copy coordinates do not depend on sequence length.
+struct DkvCopy256 {
+    unsigned shared[4];
+    const BF* base;
+    int64_t stride;
+    int row;
+    bool aligned;
+    __device__ __forceinline__ void init(BF* dst,const BF* src,int first,int heads,int h) {
+        row=int(threadIdx.x)>>5;
+        int col=(int(threadIdx.x)&31)*8;
+        stride=int64_t(heads)*256;
+        base=src+int64_t(first+row)*stride+int64_t(h)*256+col;
+        aligned=((uintptr_t)src&15u)==0;
+        #pragma unroll
+        for(int i=0;i<4;++i)
+            shared[i]=unsigned(__cvta_generic_to_shared(dst+Mat<32,256>{}(row+8*i,col)));
+    }
+    __device__ __forceinline__ void issue(int start,int length) const {
+        #pragma unroll
+        for(int i=0;i<4;++i) {
+            const BF* g=base+int64_t(8*i)*stride;
+            int bytes=start+row+8*i<length?16:0;
+            asm volatile("cp.async.cg.shared.global [%0],[%1],16,%2;"::"r"(shared[i]),"l"(g),"r"(bytes):"memory");
+        }
+    }
+    __device__ __forceinline__ void advance() {base+=32*stride;}
+};
+
 template<int BD,int Rows,bool Extras,bool Padded>
 __device__ __forceinline__ void dkv_body(QdqCudaParams p,int qs,int ks,int qn,int kn,int tile,int nbase) {
     constexpr int BM=BD>128?32:64,NW=BD>128?8:4,Threads=NW*32;
@@ -28,8 +57,17 @@ __device__ __forceinline__ void dkv_body(QdqCudaParams p,int qs,int ks,int qn,in
     int nlimit=min(kn,(tile+1)*p.ln);
     stage<Rows,BD,Threads,Padded>(sk,K,nbase,nlimit,p.hk,kh,p.d);stage<Rows,BD,Threads,Padded>(sv,V,nbase,nlimit,p.hk,kh,p.d);wait_copy();
     int first=p.causal?max(0,nbase+qn-kn)/BM*BM:0;
+    DkvCopy256 qcopy,ocopy;
+    if constexpr(BD==256&&!Padded) {
+        qcopy.init(sq,Q,first,p.hq,h);ocopy.init(so,O,first,p.hq,h);
+    }
     for(int start=first;start<qn;start+=BM) {
-        stage<BM,BD,Threads,Padded>(sq,Q,start,qn,p.hq,h,p.d);stage<BM,BD,Threads,Padded>(so,O,start,qn,p.hq,h,p.d);
+        if constexpr(BD==256&&!Padded) {
+            if(qcopy.aligned)qcopy.issue(start,qn);else stage<BM,BD,Threads,Padded>(sq,Q,start,qn,p.hq,h,p.d);
+            if(ocopy.aligned)ocopy.issue(start,qn);else stage<BM,BD,Threads,Padded>(so,O,start,qn,p.hq,h,p.d);
+        } else {
+            stage<BM,BD,Threads,Padded>(sq,Q,start,qn,p.hq,h,p.d);stage<BM,BD,Threads,Padded>(so,O,start,qn,p.hq,h,p.d);
+        }
         if(threadIdx.x<BM) {
             int m=start+threadIdx.x;float lse=CUDART_INF_F,delta=0.f,maximum=-CUDART_INF_F;
             if(m<qn) {lse=p.lse[(int64_t)h*p.tq+qs+m];delta=p.delta[(int64_t)(qs+m)*p.hq+h];}
@@ -74,6 +112,7 @@ __device__ __forceinline__ void dkv_body(QdqCudaParams p,int qs,int ks,int qn,in
         }
         store_pairs<Mat<Rows,BM>>(sp,probs,pc);
         __syncthreads();stream_ss(cons,ca,cb,sP,sOt,dv);__syncthreads();
+        if constexpr(BD==256&&!Padded) {qcopy.advance();ocopy.advance();}
     }
     float scale=__fmul_rn(p.scale,*p.qs);
     #pragma unroll

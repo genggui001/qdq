@@ -749,6 +749,16 @@ A100 GPU6、BF16/B1/H16:4/causal、varlen K=Q+17，给定scale eager完整接口
 既有冷启动quantize cuKernelGetFunction API诊断单列保留；元数据预查询后的memcheck、D256 dKV race/sync通过。生产没有加入预查询。
 详见236_d256_ldsm_lifetime/REPORT.md；隔离包clean/<环境>/installed。生产安装、wheel和nvfp4/main未覆盖。
 
+## CUDA 分支后续优化：251 D256 前向
+
+D256前向用4个共享地址基址和编译期偏移加载K分片，缩短地址存活范围。BM64/LN128/4warps、P×256 E4M3、softmax和MMA顺序不变。实际4K硬件计数器local读sector减少66.72%，HMMA/LDSM不变；16K至64K前向约减少28–30%，完整训练约减少6.6–6.8%。反向沿用236，250 dQ搬运实验没有收益，未合入。
+
+三环境各161项全项目测试、83逐字节检查、28迁移对比和12大长度提示检查通过。20真实H20归档回放、9独立FP64 STE案例精度不退步；近常量梯度等既有误差未改善。cold memcheck、mem/init/race/sync检查通过。64K独立FP64仅12个输出行施加损失，不是全输出稠密损失参考。
+
+修复旧D256原生网格的超大maxq越界：maxq>64*65535使用现有generic CUDA AOT，无长度JIT；新增4项禁止编译的回归测试。另2项测试强制执行native D256并比较独立FP64梯度。
+
+详见251_d256_forward_qualification/REPORT.md、RECEIPT.json及249_d256_priority的NCU/SASS证据。隔离构建在clean/<环境>/installed。生产安装、nvfp4/main及旧wheel未覆盖。当前后续优先D256 dKV/dQ。
+
 ## 历史记录：1.1.1 三环境兼容验收
 
 2026-10-10，三个表列环境分别从源码编译四个原生扩展，各自通过全部 132 项 pytest，

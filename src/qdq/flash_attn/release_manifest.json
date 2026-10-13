@@ -33,7 +33,7 @@
     "__main__.py": "e5bac4b5316f447742b5fb6be43927793cfbfa1a864863e32af95960567c41ff",
     "_compat.py": "731b2f1115a76a0854329daf3315dc3ae29245099762274e79663cf75bfb9d54",
     "_core.py": "2af4f86ed8afe4071b5f12b6151127841c9a6bb9569b6fc3fb22a3752f5c0ced",
-    "_cuda.py": "b6e2393910e53525963bc3c58892c9c8574a89d102b458899ca533442aa4fbd5",
+    "_cuda.py": "772a9a17c30bb80221f311da77a367db16ac5360bd8aa5d29d7c92a8556f0db2",
     "_runtime.py": "d596f6f85ae48c5d62e60cc97e7435f60f22194d4fdf3f3ec86242c10eafbf9c",
     "licenses/CUTLASS_LICENSE.txt": "80a7a18b73d41f64dd9ca881af35938f8de88b18c728703251f4c94d1299884d",
     "licenses/FlashAttention_LICENSE.txt": "8c9ccb96c065e706135b6cbad279b721da6156e51f3a5f27c6b3329af9416d73",
@@ -46,7 +46,7 @@
     "csrc/flash_attn_fp8_qdq/fp8_qdq/qdq_softmax.h": "83b2b95bda8892eae305b92d5747af33938ac15ead64a7c89a220c03151c73a9",
     "csrc/flash_attn_fp8_qdq/fp8_qdq_d256/qdq_checks.h": "f06cb39000a29e159c1b8fe3700ae469180498c14ad51fb2e8e791990511e6f5",
     "csrc/flash_attn_fp8_qdq/fp8_qdq_d256/qdq_fwd.cu": "44a3b60eb07a7bcdfcf9e9ac5ecaf28b79e884b31f046cc42e713681f6418059",
-    "csrc/flash_attn_fp8_qdq/fp8_qdq_d256/qdq_fwd_kernel.h": "8b003c01e50817fb813c8d5e11e50edfdd61be897540a87529c8000d7d42ae10",
+    "csrc/flash_attn_fp8_qdq/fp8_qdq_d256/qdq_fwd_kernel.h": "3e590607d153fe7354d44e302a2587b8076848553ee2da8f4b8b9c99113d2561",
     "csrc/flash_attn_fp8_qdq/fp8_qdq_d256/qdq_softmax.h": "338d614bd853c3dec555f87fd704b4ba38ec7dd60a154ba30c27ac417b6ec718",
     "csrc/flash_attn_fp8_qdq/fp8_qdq_dkv/qdq_dkv.cpp": "dc96ceb840ef9b35d6189a7007b1f3eb618e822f563b7903f91592e6b8148c77",
     "csrc/flash_attn_fp8_qdq/fp8_qdq_dkv/qdq_dkv.h": "b0a04548b18bca7ca5874098cb66ec4f60d779bcf100a0a55b16ffad92e87ad5",
@@ -856,7 +856,8 @@
     "csrc/flash_attn_fp8_qdq/fp8_qdq_d192/qdq_fwd_kernel.h": "4c3a42466d148196af23942b3256cef55189ba027f15cc83a6756c99a96477cc",
     "csrc/flash_attn_fp8_qdq/fp8_qdq_d192/qdq_softmax.h": "d8bd566ff19377a7fad6897679dfaa31337e4e4331630b0ae9e41da6b4e6deb5",
     "csrc/flash_attn_fp8_qdq/fp8_qdq_d192/qdq_fwd.cu": "66945ece95d644d5d92a7c597256e175fd6938854a069c9ab597c147a9b65dbd",
-    "csrc/flash_attn_fp8_qdq/fp8_qdq_d192/qdq_checks.h": "02abd8174e307395f97b88602897807d2a4ac83e01d7002a74bfcf9341d07da4"
+    "csrc/flash_attn_fp8_qdq/fp8_qdq_d192/qdq_checks.h": "02abd8174e307395f97b88602897807d2a4ac83e01d7002a74bfcf9341d07da4",
+    "csrc/flash_attn_fp8_qdq/fp8_qdq_d256/qdq_k_address.cuh": "248ce362b7d6acb96a67a9b6f73d607fd370e926e48407664181efb048b17216"
   },
   "supported_runtimes": [
     {

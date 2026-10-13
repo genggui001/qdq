@@ -116,16 +116,27 @@ def test_cuda_graph_backward(d):
 
 
 # Cover zero-filled padded columns against an independent FP64 STE reference.
-@pytest.mark.parametrize("d,logical_k", [
+@pytest.mark.parametrize("d,logical_k,qn,kn,hq,hk,causal", [
+    (*case,37,193,4,2,True) for case in [
     (8,160),(24,160),(48,160),(64,160),(72,128),(96,128),
     (120,224),(136,160),(160,160),(192,160),(224,128),(248,128),(256,128),
-])
-def test_independent_multitile_ste(d,logical_k):
+]]+[(256,128,1024,1153,16,4,False),(256,128,1024,1153,16,4,True)])
+def test_independent_multitile_ste(d,logical_k,qn,kn,hq,hk,causal,monkeypatch):
     torch.manual_seed(213800+d)
     xs=[torch.randn(1,n,h,d,device="cuda",dtype=torch.bfloat16,requires_grad=True)
-        for n,h in ((37,4),(193,2),(193,2))]
+        for n,h in ((qn,hq),(kn,hk),(kn,hk))]
     opts=scales(xs)
-    y=fa.flash_attn_func_fp8_qdq(*xs,**opts,causal=True)
+    native_calls=[]
+    if qn>=1024:
+        backend=fa._core._load_backend()
+        original=backend._native_d256.forward
+        def observed_native(*args,**kwargs):
+            native_calls.append(True)
+            return original(*args,**kwargs)
+        monkeypatch.setattr(backend._native_d256,"forward",observed_native)
+    y=fa.flash_attn_func_fp8_qdq(*xs,**opts,causal=causal)
+    if qn>=1024:
+        assert native_calls==[True], "D256 reference check must execute the native forward"
     dy=torch.randn_like(y)
     actual=torch.autograd.grad(y,xs,dy)
     ref_xs=[x.detach().double().requires_grad_() for x in xs]
@@ -135,14 +146,15 @@ def test_independent_multitile_ste(d,logical_k):
         rounded=z.clamp(-448,448).float().to(torch.float8_e4m3fn).double()
         codes.append((z+(rounded-z).detach()).transpose(1,2))
     q,k,v=codes
-    k,v=[x.repeat_interleave(2,dim=1) for x in (k,v)]
+    k,v=[x.repeat_interleave(hq//hk,dim=1) for x in (k,v)]
     score=(q@k.transpose(-1,-2))*opts["query_scale"].double()*opts["key_scale"].double()*d**-.5
-    mask=torch.arange(193,device="cuda")[None,:]<=torch.arange(37,device="cuda")[:,None]+156
-    score=score.masked_fill(~mask,-float("inf"))
+    if causal:
+        mask=torch.arange(kn,device="cuda")[None,:]<=torch.arange(qn,device="cuda")[:,None]+kn-qn
+        score=score.masked_fill(~mask,-float("inf"))
     maximum=torch.full_like(score[...,:1],-float("inf"))
     denominator=torch.zeros_like(maximum)
     numerator=torch.zeros_like(q)
-    for begin in reversed(range(0,193,logical_k)):
+    for begin in reversed(range(0,kn,logical_k)):
         part=score[...,begin:begin+logical_k]
         new_max=torch.maximum(maximum,part.amax(-1,keepdim=True)).detach()
         safe=torch.where(torch.isfinite(new_max),new_max,0.)

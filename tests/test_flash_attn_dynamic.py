@@ -101,3 +101,44 @@ def test_d192_logical_tail_uses_bounded_mma_storage(n):
     for a,b in zip((y[0],*expected),(packed,*actual)):
         assert torch.isfinite(a).all().item() and torch.isfinite(b).all().item()
         torch.testing.assert_close(a,b,rtol=0,atol=0)
+
+
+@pytest.mark.parametrize("causal", [False, True])
+@pytest.mark.parametrize("maxq", [64*65535+1, 64*65535*2+7])
+def test_d256_large_maxq_without_native_grid_overflow(causal, maxq, monkeypatch, tmp_path):
+    # Enough real work to activate native D256; maxq is only a runtime hint.
+    torch.manual_seed(2811511)
+    xs=[torch.randn(n,h,256,device="cuda",dtype=torch.bfloat16,requires_grad=True)
+        for n,h in [(1024,16),(1025,4),(1025,4)]]
+    scales=[x.detach().abs().amax().float()/448 for x in xs]
+    opts=dict(zip(["query_scale","key_scale","value_scale"],scales),causal=causal)
+    cq=torch.tensor([0,1024],device="cuda",dtype=torch.int32)
+    ck=torch.tensor([0,1025],device="cuda",dtype=torch.int32)
+    dy=torch.randn_like(xs[0])
+    def run(hint):
+        y=fa.flash_attn_varlen_func_fp8_qdq(*xs,cq,ck,hint,1025,**opts)
+        return y,*torch.autograd.grad(y,xs,dy)
+    expected=run(1024)
+    backend=fa._core._load_backend()
+    def forbidden_native(*args,**kwargs):
+        pytest.fail("D256 native launch would exceed CUDA grid.y")
+    monkeypatch.setattr(backend._native_d256,"forward",forbidden_native)
+    import triton
+    import triton.compiler
+    import triton.runtime.jit
+    import torch.utils.cpp_extension as cpp
+    def forbidden_compile(*args,**kwargs):
+        pytest.fail("Changing maxq attempted runtime compilation")
+    monkeypatch.setattr(triton,"compile",forbidden_compile)
+    monkeypatch.setattr(triton.compiler,"compile",forbidden_compile)
+    monkeypatch.setattr(triton.runtime.jit.JITFunction,"run",forbidden_compile)
+    monkeypatch.setattr(cpp,"load",forbidden_compile)
+    monkeypatch.setattr(cpp,"load_inline",forbidden_compile)
+    monkeypatch.setattr(subprocess,"Popen",forbidden_compile)
+    monkeypatch.setenv("TRITON_CACHE_DIR",str(tmp_path/"triton"))
+    monkeypatch.setenv("FLASH_ATTN_FP8_QDQ_MMA_CACHE_DIR",str(tmp_path/"mma"))
+    for actual,reference in zip(run(maxq),expected):
+        assert torch.isfinite(actual).all()
+        relative=(actual.double()-reference.double()).norm()/reference.double().norm()
+        assert relative<0.01,relative.item()
+    assert not list(tmp_path.rglob("*"))

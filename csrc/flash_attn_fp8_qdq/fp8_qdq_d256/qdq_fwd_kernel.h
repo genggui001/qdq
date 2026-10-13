@@ -17,6 +17,7 @@
 #include "kernel_traits.h"
 #include "utils.h"
 #include "qdq_softmax.h"
+#include "qdq_k_address.cuh"
 #include "mask.h"
 #include "dropout.h"
 #include "rotary.h"
@@ -24,6 +25,30 @@
 namespace FLASH_NAMESPACE {
 
 using namespace cute;
+
+template<bool A_in_regs=false, typename Tensor0, typename Tensor1,
+         typename Tensor2, typename Tensor3, typename Tensor4,
+         typename TiledMma, typename TiledCopyA, typename TiledCopyB,
+         typename ThrCopyA, typename ThrCopyB>
+__forceinline__ __device__ void gemm_qk_compact256(
+        Tensor0 &acc, Tensor1 &a, Tensor2 &b, Tensor3 const& src_a,
+        Tensor4 const& src_b, TiledMma mma, TiledCopyA copy_a,
+        TiledCopyB copy_b, ThrCopyA thr_a, ThrCopyB thr_b) {
+    static_assert(!A_in_regs);
+    Tensor to_a=thr_a.retile_D(a); Tensor to_b=thr_b.retile_D(b);
+    qdq256_detail::KCopy kcopy; kcopy.init(src_b);
+    cute::copy(copy_a,src_a(_,_,_0{}),to_a(_,_,_0{}));
+    kcopy.template copy<0>(to_b);
+    for_each(make_seq<16>{},[&](auto ki) {
+        constexpr int K=decltype(ki)::value;
+        if constexpr(K<15) {
+            cute::copy(copy_a,src_a(_,_,Int<K+1>{}),to_a(_,_,Int<K+1>{}));
+            kcopy.template copy<K+1>(to_b);
+        }
+        cute::gemm(mma,a(_,_,ki),b(_,_,ki),acc);
+    });
+}
+
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
@@ -324,7 +349,7 @@ __forceinline__ __device__ void compute_qdq256_attn_1rowblock(const Params &para
         }
         cute::cp_async_fence();
 
-        FLASH_NAMESPACE::gemm</*A_in_regs=*/Kernel_traits::Is_Q_in_regs>(
+        FLASH_NAMESPACE::gemm_qk_compact256</*A_in_regs=*/Kernel_traits::Is_Q_in_regs>(
             acc_s, tSrQ, tSrK, tSsQ, tSsK, tiled_mma, smem_tiled_copy_Q, smem_tiled_copy_K,
             smem_thr_copy_Q, smem_thr_copy_K
         );
@@ -412,7 +437,7 @@ __forceinline__ __device__ void compute_qdq256_attn_1rowblock(const Params &para
         FLASH_NAMESPACE::copy</*Is_even_MN=*/true, Is_even_K>(gmem_tiled_copy_QKV, tVgV(_, _, _, n_block), tVsV, tKVcKV, tKVpKV);
         cute::cp_async_fence();
 
-        FLASH_NAMESPACE::gemm</*A_in_regs=*/Kernel_traits::Is_Q_in_regs>(
+        FLASH_NAMESPACE::gemm_qk_compact256</*A_in_regs=*/Kernel_traits::Is_Q_in_regs>(
             acc_s, tSrQ, tSrK, tSsQ, tSsK, tiled_mma, smem_tiled_copy_Q, smem_tiled_copy_K,
             smem_thr_copy_Q, smem_thr_copy_K
         );

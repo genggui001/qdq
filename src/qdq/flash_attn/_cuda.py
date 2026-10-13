@@ -57,7 +57,7 @@ class _Attention(torch.autograd.Function):
         # Existing kernels already use runtime lengths and remain the qualified
         # fast forward paths. Switching between AOT kernels never compiles code.
         native = basic and d == 128 and maxq >= 1024
-        native256 = (basic and d == 256 and maxq >= 1024 and maxk >= 1024
+        native256 = (basic and d == 256 and 1024 <= maxq <= 64 * 65535 and maxk >= 1024
                      and (tq // 64) * hq >= 2 * torch.cuda.get_device_properties(q.device).multi_processor_count)
         # Native heads-first grid uses CUDA grid.y for query tiles.
         # Preserve arbitrary runtime max lengths with the existing generic grid.x fallback.

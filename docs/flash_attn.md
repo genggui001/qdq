@@ -5,6 +5,36 @@ qdq 1.2.0 将 Attention 的量化、前向和完整反向统一为提前编译�
 保留推荐版的 FP8 QKV/P QDQ、拆分 dQ/dK/dV 和 identity STE。
 不依赖独立 `flash-attn-fp8-qdq` 或普通 `flash-attn` 包。
 
+## 当前交付版本
+
+本次合入 qdq main 的版本为 1.2.0，算子源码对应已验收提交
+`e2ff293c7e4a333080793923b0a0f2c7ce747c69`，包含 D256 前向及拆分反向优化。
+动态 pack/长度使用运行时参数，不触发 Attention JIT。
+完整 CUDA C++ 源码位于 `csrc/flash_attn_fp8_qdq/`，依赖头文件位于 `third_party/`；
+三个环境均重新从源码编译 wheel，构建入口为 `scripts/build_three_envs.py`。
+
+最新完整性能/精度验收为 `255_recommended_full_validation`。
+A100、BF16、varlen、B1/H16:4、causal、K=Q+17、给定 scale 的 eager 完整训练：
+
+| D256 Q 长度 | 推荐版 F+B | 原装 QKV QDQ+FA2 | 旧 Triton 版 F+B |
+|---|---:|---:|---:|
+| 16384 | 80.297 ms | 51.916 ms | 93.694 ms |
+| 32768 | 315.497 ms | 198.308 ms | 372.035 ms |
+| 65536 | 1254.741 ms | 782.504 ms | 1479.335 ms |
+
+64K 常规输入相对 H20 原生 FA3 FP8 的前向 relative-L2 为 0.724889%
+（该精度案例 H4:2；QKV QDQ+FA2 为 2.415480%）。
+相对独立 FP64 STE 参考，64K 常规 dQ/dK/dV 为
+0.251075%/0.252221%/0.233957%；长序列梯度仅对 12 个 query 行施加 loss。
+近常量 64K 的 dQ 仍为 6.893508%，高幅值输入也仍有偏差，
+不能把打包交付解释为精度问题已修复。
+这些梯度误差不是相对原生 FA3 FP8 backward 的结果。
+
+下方各“迁移验收”和“分支后续优化”章节保留历史记录；
+其中“nvfp4/main 未覆盖”等描述仅指当时状态，当前交付以本节为准。
+最新完整原始报告位于 A100：
+`/mnt/nas/home/genggui/code/flash-attention-fp8-qdq-artifacts/continuous-optimization/255_recommended_full_validation/REPORT.md`。
+
 ## 编译与安装
 
 支持 Linux x86_64、A100 / SM80 和以下三个环境：
@@ -15,7 +45,7 @@ qdq 1.2.0 将 Attention 的量化、前向和完整反向统一为提前编译�
 | megatron-next-torch-29 | 3.12 | 2.9.1+cu128 | 12.8 |
 | ms-swift-cuda-132 | 3.12 | 2.13.0+cu132 | 13.2 |
 
-每个环境使用自己的 Python、PyTorch、nvcc 从源码编译五个 CUDA 扩展。
+每个环境使用自己的 Python、PyTorch、nvcc 从源码编译六个 CUDA 扩展。
 wheel 的 build tag 标识 Torch/CUDA，导入前校验 Python、Torch 和 C++ ABI。
 源码和所需的 FlashAttention/CUTLASS 头文件包含在仓库及源码归档中。
 

@@ -885,5 +885,7 @@
   "implementation": "cuda-cpp-aot",
   "runtime_compilation": false,
   "length_specialization": false,
-  "migration_base_commit": "b30242132f641ab93a871a56f8c2165d98bb9b7b"
+  "migration_base_commit": "b30242132f641ab93a871a56f8c2165d98bb9b7b",
+  "recommended_source_commit": "e2ff293c7e4a333080793923b0a0f2c7ce747c69",
+  "full_validation": "255_recommended_full_validation"
 }

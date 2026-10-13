@@ -98,6 +98,58 @@ struct DkvCopy192Tail {
     }
 };
 
+// The exact D256/basic consumer uses Mat<64,32> and Trans<32,256>.
+// Keep three lane-specific LDSM bases across query iterations, instead of
+// re-forming the CuTe swizzle and transpose addresses at every GEMM.
+struct DkvConsume256 {
+    unsigned a0,a1,b0;
+    template<class CA,class CB,class SA,class SB>
+    __device__ __forceinline__ void init(CA ca,CB cb,SA sa,SB sb) {
+        auto fa=ca.get_slice(threadIdx.x).partition_S(sa);
+        auto fb=cb.get_slice(threadIdx.x).partition_S(sb);
+        static_assert(decltype(size<1>(fa))::value==2 && decltype(size<2>(fa))::value==2);
+        static_assert(decltype(size<1>(fb))::value==4 && decltype(size<2>(fb))::value==2);
+        a0=unsigned(__cvta_generic_to_shared(&fa(0,0,0)));
+        a1=unsigned(__cvta_generic_to_shared(&fa(0,0,1)));
+        b0=unsigned(__cvta_generic_to_shared(&fb(0,0,0)));
+        // Self-lane shuffles preserve the integer address but make its value
+        // depend on a warp instruction issued before the query loop. This
+        // prevents repeated layout rematerialization observed in candidate235.
+        unsigned lane=unsigned(threadIdx.x)&31u;
+        a0=__shfl_sync(0xffffffffu,a0,lane);
+        a1=__shfl_sync(0xffffffffu,a1,lane);
+        b0=__shfl_sync(0xffffffffu,b0,lane);
+    }
+    template<bool Value,class MM,class CA,class CB,class SA,class SB,class ACC>
+    __device__ __forceinline__ void consume(MM mma,CA ca,CB cb,SA sa,SB sb,ACC& acc) const {
+        auto thr=mma.get_slice(threadIdx.x);
+        auto shape_a=shape(thr.partition_fragment_A(sa));auto shape_b=shape(thr.partition_fragment_B(sb));
+        auto a=make_tensor<BF>(make_shape(get<0>(shape_a),get<1>(shape_a),_1{}));
+        auto b=make_tensor<BF>(make_shape(get<0>(shape_b),get<1>(shape_b),_1{}));
+        auto ta=ca.get_slice(threadIdx.x).retile_D(a);auto tb=cb.get_slice(threadIdx.x).retile_D(b);
+        #pragma unroll
+        for(int ki=0;ki<2;++ki) {
+            #pragma unroll
+            for(int j=0;j<2;++j) {
+                auto r=recast<uint32_t>(ta(_,j,_0{}));
+                static_assert(decltype(size(r))::value==4);
+                unsigned addr=(ki?a1:a0)+j*2048;
+                asm volatile("ldmatrix.sync.aligned.x4.m8n8.shared.b16 {%0,%1,%2,%3},[%4];"
+                    :"=r"(r(0)),"=r"(r(1)),"=r"(r(2)),"=r"(r(3)):"r"(addr));
+            }
+            #pragma unroll
+            for(int j=0;j<4;++j) {
+                auto r=recast<uint32_t>(tb(_,j,_0{}));
+                static_assert(decltype(size(r))::value==4);
+                unsigned addr=b0+j*4096+ki*2048+(Value?16384:0);
+                asm volatile("ldmatrix.sync.aligned.x4.trans.m8n8.shared.b16 {%0,%1,%2,%3},[%4];"
+                    :"=r"(r(0)),"=r"(r(1)),"=r"(r(2)),"=r"(r(3)):"r"(addr));
+            }
+            cute::gemm(mma,a(_,_,_0{}),b(_,_,_0{}),acc);
+        }
+    }
+};
+
 template<int BD,int Rows,bool Extras,bool Padded>
 __device__ __forceinline__ void dkv_body(QdqCudaParams p,int qs,int ks,int qn,int kn,int tile,int nbase) {
     constexpr int BM=BD>128?32:64,NW=(BD>128 && Rows==64)?8:4,Threads=NW*32;
@@ -135,6 +187,8 @@ __device__ __forceinline__ void dkv_body(QdqCudaParams p,int qs,int ks,int qn,in
     } else if constexpr(BD==192 && Rows==32 && !Extras && !Padded) {
         qcopy192tail.init(sq,Q,first,p.hq,h);ocopy192tail.init(so,O,first,p.hq,h);
     }
+    DkvConsume256 consumer256;
+    if constexpr(BD==256 && !Extras && !Padded) consumer256.init(ca,cb,sP,sQt);
     for(int start=first;start<qn;start+=BM) {
         if constexpr(BD==256&&!Padded) {
             if(qcopy.aligned)qcopy.issue(start,qn);else stage<BM,BD,Threads,Padded>(sq,Q,start,qn,p.hq,h,p.d);
@@ -199,7 +253,10 @@ __device__ __forceinline__ void dkv_body(QdqCudaParams p,int qs,int ks,int qn,in
             raw(i)=sc;
         }
         store_pairs<Mat<Rows,BM>>(sp,ds,pc);
-        __syncthreads();stream_ss(cons,ca,cb,sP,sQt,dk);__syncthreads();
+        __syncthreads();
+        if constexpr(BD==256 && !Extras && !Padded) consumer256.consume<false>(cons,ca,cb,sP,sQt,dk);
+        else stream_ss(cons,ca,cb,sP,sQt,dk);
+        __syncthreads();
         auto probs=make_tensor<BF>(shape(pc));
         #pragma unroll
         for(int i=0;i<size(raw);++i) {
@@ -209,7 +266,10 @@ __device__ __forceinline__ void dkv_body(QdqCudaParams p,int qs,int ks,int qn,in
             probs(i)=BF(pq);
         }
         store_pairs<Mat<Rows,BM>>(sp,probs,pc);
-        __syncthreads();stream_ss(cons,ca,cb,sP,sOt,dv);__syncthreads();
+        __syncthreads();
+        if constexpr(BD==256 && !Extras && !Padded) consumer256.consume<true>(cons,ca,cb,sP,sOt,dv);
+        else stream_ss(cons,ca,cb,sP,sOt,dv);
+        __syncthreads();
         if constexpr(BD==256&&!Padded) {qcopy.advance();ocopy.advance();}
         else if constexpr(BD==192 && Rows==64 && !Extras && !Padded) {qcopy192.advance();ocopy192.advance();}
         else if constexpr(BD==192 && Rows==32 && !Extras && !Padded) {qcopy192tail.advance();ocopy192tail.advance();}

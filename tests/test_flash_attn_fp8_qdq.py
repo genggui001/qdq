@@ -86,7 +86,8 @@ def test_dense_varlen_and_auxiliary(d):
     dg = torch.autograd.grad(dense[0], xs, dy)
     vg = torch.autograd.grad(packed[0], xs, dy.flatten(0, 1))
     for a, b in zip(dg, vg):
-        torch.testing.assert_close(a, b, rtol=0, atol=0)
+        # Default fused dQ uses FP32 atomics; BF16 outputs can differ at ties.
+        assert (a.double() - b.double()).norm() <= 5e-4 * b.double().norm() + 1e-7
 
 
 @pytest.mark.parametrize("d", [128, 256])
@@ -111,8 +112,9 @@ def test_cuda_graph_backward(d):
         graph.replay()
         graph.replay()
     stream.synchronize()
-    for a, b in zip(captured, expected):
-        torch.testing.assert_close(a, b, rtol=0, atol=0)
+    torch.testing.assert_close(captured[0], expected[0], rtol=0, atol=0)
+    for a, b in zip(captured[1:], expected[1:]):
+        assert (a.double() - b.double()).norm() <= 5e-4 * b.double().norm() + 1e-7
 
 
 # Cover zero-filled padded columns against an independent FP64 STE reference.

@@ -10,7 +10,6 @@ A100 FP8 QDQ release 1.0.0 (release commit
 - Native operator sources live in `csrc/flash_attn_fp8_qdq/`.
 
 Original licenses are retained in each header tree and copied to
-`src/qdq/flash_attn/licenses/` for binary distributions. The pinned NVIDIA PTXAS
-is an explicit build input, not a tracked repository binary; its original
-license is included in that same package directory. Per-file source hashes
+`src/qdq/flash_attn/licenses/` for binary distributions. The source build uses the target environment's CUDA Toolkit (nvcc/PTXAS); no pinned runtime assembler is required.
+The NVIDIA license from earlier releases is retained in the package. Per-file source hashes
 and upstream revisions are in `src/qdq/flash_attn/release_manifest.json`.

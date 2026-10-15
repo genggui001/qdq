@@ -1,39 +1,43 @@
 # A100 FlashAttention FP8 QDQ
 
-qdq 1.2.0 将 Attention 的量化、前向和完整反向统一为提前编译的 CUDA C++。
-实现采用 FlashAttention 的 CuTe/CUTLASS、SM80 BF16 Tensor Core 和运行时长度参数组织，
-保留推荐版的 FP8 QKV/P QDQ、拆分 dQ/dK/dV 和 identity STE。
-不依赖独立 `flash-attn-fp8-qdq` 或普通 `flash-attn` 包。
+qdq 1.3.0 集成推荐版 267，量化、前向和完整反向均为提前编译的 CUDA C++。
+完整源码在 `csrc/flash_attn_fp8_qdq/`，FlashAttention/CUTLASS 头文件在 `third_party/`。
+不依赖实验目录、独立 attention 包、运行时编译器或普通 `flash-attn` 包。
 
 ## 当前交付版本
 
-本次合入 qdq main 的版本为 1.2.0，算子源码对应已验收提交
-`e2ff293c7e4a333080793923b0a0f2c7ce747c69`，包含 D256 前向及拆分反向优化。
-动态 pack/长度使用运行时参数，不触发 Attention JIT。
-完整 CUDA C++ 源码位于 `csrc/flash_attn_fp8_qdq/`，依赖头文件位于 `third_party/`；
-三个环境均重新从源码编译 wheel，构建入口为 `scripts/build_three_envs.py`。
+推荐版 267 已通过实验 268 的完整复测：D32/64/96/128/160/192/224/256，
+dense/varlen、1K/4K/8K/16K/32K/64K，以及 MHA/MQA、混合 pack、非因果和动态 scale。
+本包用同一份 CUDA 源码与固定模板参数从零构建，参数清单见 `_build_config.py`，
+来源与哈希见 `release_manifest.json`。推荐结果对应默认 `deterministic=False`。
 
-最新完整性能/精度验收为 `255_recommended_full_validation`。
-A100、BF16、varlen、B1/H16:4、causal、K=Q+17、给定 scale 的 eager 完整训练：
+- D32/64/96/160/224 前向使用各自 FA2 调度。
+- 标准 head dimension 的普通 attention 采用 FA2 融合反向骨架与 guarded dS 舍入残差补偿；
+  D128 短序列、非标准 D、dropout、window、softcap、ALiBi 使用既有回退路径。
+- D128 前向先做 FP32 score-minus-max；2K <= min(MAXQ, MAXK) < 16K 使用四 warp 反向，
+  保留已经验收的近常量 K 和大幅值输入精度修复。
+- 长度、最大长度上界、batch 和 pack 均为运行时参数，不触发 Attention JIT。
 
-| D256 Q 长度 | 推荐版 F+B | 原装 QKV QDQ+FA2 | 旧 Triton 版 F+B |
-|---|---:|---:|---:|
-| 16384 | 80.297 ms | 51.916 ms | 93.694 ms |
-| 32768 | 315.497 ms | 198.308 ms | 372.035 ms |
-| 65536 | 1254.741 ms | 782.504 ms | 1479.335 ms |
+A100/BF16/varlen/B1/H16:4/causal/K=Q+17，F 包含 QKV QDQ、B 包含 STE，
+scale 预先提供；两种子共 14 样本取中位数。CUDA Event 含主机提交造成的 GPU 空闲间隙。
 
-64K 常规输入相对 H20 原生 FA3 FP8 的前向 relative-L2 为 0.724889%
-（该精度案例 H4:2；QKV QDQ+FA2 为 2.415480%）。
-相对独立 FP64 STE 参考，64K 常规 dQ/dK/dV 为
-0.251075%/0.252221%/0.233957%；长序列梯度仅对 12 个 query 行施加 loss。
-近常量 64K 的 dQ 仍为 6.893508%，高幅值输入也仍有偏差，
-不能把打包交付解释为精度问题已修复。
-这些梯度误差不是相对原生 FA3 FP8 backward 的结果。
+| D256 Q | QKV QDQ+FA2 F | 推荐267 F | QKV QDQ+FA2 B | 推荐267 B |
+|---|---:|---:|---:|---:|
+| 4096 | 1.738 ms | 1.265 ms | 2.896 ms | 3.474 ms |
+| 16384 | 14.075 ms | 14.414 ms | 37.889 ms | 43.365 ms |
+| 32768 | 48.486 ms | 54.577 ms | 150.085 ms | 167.501 ms |
+| 65536 | 193.084 ms | 216.897 ms | 589.856 ms | 666.789 ms |
 
-下方各“迁移验收”和“分支后续优化”章节保留历史记录；
-其中“nvfp4/main 未覆盖”等描述仅指当时状态，当前交付以本节为准。
-最新完整原始报告位于 A100：
-`/mnt/nas/home/genggui/code/flash-attention-fp8-qdq-artifacts/continuous-optimization/255_recommended_full_validation/REPORT.md`。
+312 个精度输入的 out/dQ/dK/dV 共 1248 项相对上一推荐版的回归门槛全部通过。
+参考为独立 FP64 online P×256 E4M3 + identity STE；不是本次重新测量 H20 原生 FA3。
+普通随机输入最坏 relative-L2：out 0.1699%、dQ 0.2550%、dK 0.2560%、dV 0.2919%。
+D128 4K 近常量 K 历史输入 dQ 为 0.1861%；D128 64K amp64 历史输入 dQ/dK 最大
+绝对误差 3.77e-5/3.24e-5，其真梯度接近零，相对误差仍大。没有保证所有分布精度。D128 Q193/K271 的一个近常量 K 历史输入 dQ 仍为约 6.55%，
+短序列回退反向没有获得 4K 修复的收益；发布测试保留该已知误差的回归门槛。
+198 个精度用例使用完整 query loss；114 个（包括 32K/64K）使用 12 个 query 的 loss，
+并检查全部 dK/dV。完整 F/B 表见 [推荐版评测](attention_267_benchmark.md)。
+
+下方历史迁移章节仅描述当时版本，以本节及本次 wheel 验证记录为准。
 
 ## 编译与安装
 
@@ -45,7 +49,7 @@ A100、BF16、varlen、B1/H16:4、causal、K=Q+17、给定 scale 的 eager 完�
 | megatron-next-torch-29 | 3.12 | 2.9.1+cu128 | 12.8 |
 | ms-swift-cuda-132 | 3.12 | 2.13.0+cu132 | 13.2 |
 
-每个环境使用自己的 Python、PyTorch、nvcc 从源码编译六个 CUDA 扩展。
+每个环境使用自己的 Python、PyTorch、nvcc 从源码编译 20 个 CUDA 扩展。
 wheel 的 build tag 标识 Torch/CUDA，导入前校验 Python、Torch 和 C++ ABI。
 源码和所需的 FlashAttention/CUTLASS 头文件包含在仓库及源码归档中。
 
@@ -57,7 +61,7 @@ CC=/usr/bin/gcc CXX=/usr/bin/g++ MAX_JOBS=2 \
 python -m pip wheel . --no-deps --no-build-isolation -w dist
 
 # 示例：只能用于相应的 megatron-next-torch-29 环境。
-python -m pip install --no-deps qdq-1.2.0-1torch291cu128-cp312-cp312-linux_x86_64.whl
+python -m pip install --no-deps qdq-1.3.0-1torch291cu128-cp312-cp312-linux_x86_64.whl
 CUDA_VISIBLE_DEVICES=6 python -m qdq.flash_attn --check-cuda
 ```
 
@@ -154,9 +158,12 @@ Q/K 长度不同时使用与 FA2/FA3 一致的右下对齐 causal mask。全 mas
 
 输入/输出及最终 dQ/dK/dV 为 BF16。QKV 用 FP32 除以 scale、饱和到 ±448、以 nearest-even 舍入到 E4M3，码值无损存放在 BF16 中进行 A100 Tensor Core GEMM。QK/PV 累加和在线 softmax 状态为 FP32。送入 PV 的在线未归一化权重按 `P*256 -> E4M3` 舍入；分母保持未量化权重的 FP32 求和。后续 rescale、归一化和 value_scale 恢复遵循基线实现。
 
-QKV/P 量化采用 identity STE，running max/rescale 按基线语义 stop-gradient。反向保留拆分 dQ 与 dK/dV 设计。CUDA 迁移保持逻辑分块和 STE 定义；不同归约调度可能造成 FP32 舍入差异，以迁移验证结果为准。
+QKV/P 量化采用 identity STE，running max/rescale 按基线语义 stop-gradient。默认反向在适用形状上采用 FA2 融合骨架，dQ 的 FP32 atomic 累加不保证逐位确定。
+`deterministic=True` 或启用 `torch.use_deterministic_algorithms(True)` 时使用固定顺序回退反向；
+速度与舍入误差可能不同，尤其近常量 K 的残差补偿收益不适用于该旧反向。
+其余功能仍使用已经保留的 CUDA 回退实现。
 
-## 已知数值限制
+## 历史数值限制（迁移前版本）
 
 正式版本号表示固定实现和安装交付，不代表修复已有数值偏差，也不承诺与 Hopper 逐位相同。
 
@@ -164,7 +171,7 @@ QKV/P 量化采用 identity STE，running max/rescale 按基线语义 stop-gradi
 
 相对独立 FP64 + identity-STE 参考，64K 普通输入 dQ/dK/dV relative-L2 为 0.2282%/0.2245%/0.2238%；一个 amp64 压力样本为 83.4888%/79.0706%/0.0784%，另一个种子的 dQ/dK 为 3.47%/3.25%。64K 近常量输入 dQ 仍约 5.82%。长序列精度采用首/中/尾 12 个 query 的 loss 和全部 KV，不代表全 loss 精度验证。原生 FA3 在所测版本不支持 FP8 backward；这些不是相对原生 FP8 backward 的误差。
 
-本次迁移不以修复上述偏差为目标。实际训练应先验证模型输入和收敛表现。
+以上均为历史数据，不是推荐267的测量。当前修复和残余误差见本文开头及推荐版评测。
 
 ## 接入回归验证
 

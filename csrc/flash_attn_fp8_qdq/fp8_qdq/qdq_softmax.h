@@ -2,6 +2,16 @@
 #pragma once
 #include "softmax.h"
 namespace FLASH_NAMESPACE {
+__forceinline__ __device__ float qdq_exp267(float x) {
+#if INTRIN267
+    float y;
+    asm volatile("ex2.approx.ftz.f32 %0, %1;" : "=f"(y) : "f"(x));
+    return y;
+#else
+    return exp2f(x);
+#endif
+}
+
 // Apply the exp to all the elements.
 template <bool Scale_max=true, typename Engine0, typename Layout0, typename Engine1, typename Layout1>
 __forceinline__ __device__ void qdq_scale_apply_exp2(Tensor<Engine0, Layout0> &tensor, Tensor<Engine1, Layout1> const &max, const float scale) {
@@ -34,7 +44,10 @@ __forceinline__ __device__ void qdq_scale_apply_exp2(Tensor<Engine0, Layout0> &t
             // The following macro will disable the use of fma.
             // See: https://github.com/pytorch/pytorch/issues/121558 for more details
             // This macro is set in PyTorch and not FlashAttention
-            #ifdef UNFUSE_FMA
+            #if SOFTMAX267 == 2
+                const float mx=max(mi)==-INFINITY?0.f:max(mi);
+                tensor(mi,ni)=qdq_exp267(__fmaf_rn(__fsub_rn(tensor(mi,ni),mx),scale,8.f));
+            #elif SOFTMAX267 == 1 || defined(UNFUSE_FMA)
                 tensor(mi, ni) = exp2f(__fmul_rn(tensor(mi, ni), scale) - max_scaled);
             #else
                 tensor(mi, ni) = exp2f(tensor(mi, ni) * scale - max_scaled);
@@ -72,7 +85,7 @@ struct QdqSoftmax {
                 float scores_max_cur = !Check_inf
                     ? row_max(mi)
                     : (row_max(mi) == -INFINITY ? 0.0f : row_max(mi));
-                float scores_scale = exp2f((scores_max_prev(mi) - scores_max_cur) * softmax_scale_log2);
+                float scores_scale = qdq_exp267((scores_max_prev(mi) - scores_max_cur) * softmax_scale_log2);
                 if (softmax_scale_log2 == 0.f) {
                     scores_scale = scores_max_prev(mi) == -INFINITY ? 0.f : 1.f;
                 }

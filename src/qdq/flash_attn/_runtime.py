@@ -11,7 +11,8 @@ import sys
 from ._compat import check_build, check_runtime
 
 ROOT = Path(__file__).resolve().parent
-NATIVE = ("_fp8_qdq_sm80_d192", "_fp8_qdq_sm80", "_fp8_qdq_sm80_d256", "_fp8_qdq_sm80_dkv", "_fp8_qdq_sm80_dkv_batch", "_fp8_qdq_cuda")
+from ._build_config import NATIVE
+
 INSTALL_HINT = (
     "Install the matching A100 qdq wheel, or build from source with "
     "QDQ_BUILD_FLASH_ATTN=1; "
@@ -46,6 +47,7 @@ def runtime_info(*, verify_hashes: bool = False, check_cuda: bool = False) -> di
     modules = {stem: importlib.import_module(f"{__package__}.{stem}").__file__ for stem in NATIVE}
     result = dict(version=manifest["version"], attention_version=manifest["attention_version"],
                   baseline_commit=manifest["baseline_commit"], package_dir=str(ROOT),
+                  recommended_revision=manifest["recommended_revision"],
                   build_mode=build["build_mode"], python=list(sys.version_info[:2]),
                   torch=torch.__version__, build=build,
                   mode="fa3", backend="cuda-cpp-aot", native_modules=modules,

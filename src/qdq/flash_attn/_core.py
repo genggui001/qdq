@@ -43,7 +43,9 @@ def flash_attn_func_fp8_qdq(
 
     Scales are positive scalar CUDA FP32 dequantization factors (amax / 448).
     This release fixes the recommended ``fa3`` logical K tile sizes.
-    Backward uses fixed-order reductions. Stabilizing running maxima
+    Default backward may use FP32 atomic accumulation. deterministic=True
+    selects the fixed-order fallback (with different performance/rounding).
+    Stabilizing running maxima
     are stop-gradient. Scales do not receive gradients. Returned attention-prob
     storage is empty; requesting auxiliary outputs returns (out, FP32 LSE, empty).
     No claim of bitwise Hopper equivalence is made.

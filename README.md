@@ -75,7 +75,7 @@ pip wheel . --no-deps -w dist
 
 ## FlashAttention FP8 QDQ
 
-推荐版 Attention 作为独立子包提供，也支持从 `qdq` 顶层导入：
+qdq 1.3.0 集成已验收的推荐版 267。Attention 作为独立子包提供，也支持从 `qdq` 顶层导入：
 
 ```python
 from qdq.flash_attn import flash_attn_func_fp8_qdq, flash_attn_varlen_func_fp8_qdq

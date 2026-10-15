@@ -31,26 +31,15 @@ if os.environ.get("QDQ_BUILD_FLASH_ATTN") == "1":
     target = Path(CUDA_HOME) / "targets/x86_64-linux" if CUDA_HOME else None
     inc = [str(target / "include")] if target and (target / "include").is_dir() else []
     lib = [str(target / "lib")] if target and (target / "lib").is_dir() else []
-    forward_flags = ["-O3", "-std=c++17", "--expt-relaxed-constexpr", "--expt-extended-lambda",
-                     "-U__CUDA_NO_HALF_OPERATORS__", "-U__CUDA_NO_HALF_CONVERSIONS__",
-                     "-U__CUDA_NO_BFLOAT16_CONVERSIONS__", "-U__CUDA_NO_HALF2_OPERATORS__",
-                     "--threads", "2", "-lineinfo"]
-    backward_flags = ["-O3", "-std=c++17", "--expt-relaxed-constexpr", "--fmad=false", "-lineinfo", "-Xptxas=-v"]
+    config = runpy.run_path(str(PKG / "_build_config.py"))
     native_root = ROOT / "csrc/flash_attn_fp8_qdq"
-    for stem, directory, files, forward in [
-        ("_fp8_qdq_cuda", "fp8_qdq_cuda", ["bindings.cpp", "aux.cu", "dq.cu", "dkv.cu", "fwd.cu"], False),
-        ("_fp8_qdq_sm80", "fp8_qdq", ["qdq_fwd.cu"], True),
-        ("_fp8_qdq_sm80_d256", "fp8_qdq_d256", ["qdq_fwd.cu"], True),
-        ("_fp8_qdq_sm80_d192", "fp8_qdq_d192", ["qdq_fwd.cu"], True),
-        ("_fp8_qdq_sm80_dkv", "fp8_qdq_dkv", ["qdq_dkv.cpp", "qdq_dkv_kernel.cu"], False),
-        ("_fp8_qdq_sm80_dkv_batch", "fp8_qdq_dkv_batch", ["qdq_dkv_batch.cpp", "qdq_dkv_batch_kernel.cu"], False),
-    ]:
+    for stem, directory, files, flags in config["EXTENSIONS"]:
         extensions.append(CUDAExtension(
             "qdq.flash_attn." + stem,
             [f"csrc/flash_attn_fp8_qdq/{directory}/{f}" for f in files],
             include_dirs=[str(native_root / directory), str(ROOT / "third_party/flash_attn/src"),
                           str(ROOT / "third_party/cutlass/include"), *inc], library_dirs=lib,
-            extra_compile_args={"cxx": ["-O3", "-std=c++17"], "nvcc": forward_flags if forward else backward_flags}))
+            extra_compile_args={"cxx": ["-O3", "-std=c++17"], "nvcc": flags}))
 
     class AttentionBuild(BuildExtension):
         def run(self):
@@ -66,7 +55,8 @@ if os.environ.get("QDQ_BUILD_FLASH_ATTN") == "1":
                          build_python=list(sys.version_info[:2]), backend="cuda-cpp-aot",
                          build_cuda=torch.version.cuda,
                          cxx11_abi=torch._C._GLIBCXX_USE_CXX11_ABI, native_sha256=native_hashes,
-                         nvcc_forward_flags=forward_flags, nvcc_backward_flags=backward_flags, sm=80)
+                         nvcc_flags={entry[0]: entry[3] for entry in config["EXTENSIONS"]},
+                         recommended_revision=267, sm=80)
             (dest / "build_manifest.json").write_text(json.dumps(build, indent=2) + "\n")
 
     commands["build_ext"] = AttentionBuild

@@ -1,5 +1,6 @@
 """Ahead-of-time CUDA C++ backend: all sequence/packing sizes are runtime data."""
 import math
+import importlib
 import torch
 from . import _fp8_qdq_cuda as _cuda
 from . import _fp8_qdq_sm80 as _native
@@ -7,6 +8,13 @@ from . import _fp8_qdq_sm80_d256 as _native_d256
 from . import _fp8_qdq_sm80_d192 as _native_d192
 from . import _fp8_qdq_sm80_dkv_batch as _native_dkv_batch
 from . import _fp8_qdq_sm80_dkv as _native_dkv
+from . import _fused
+from ._build_config import FORWARD_CONFIG
+
+_forward_extensions = {
+    d: importlib.import_module(f"{__package__}._fp8_qdq_fwd_d{d}")
+    for d in FORWARD_CONFIG
+}
 
 def _block_n(d, mode, local=False, softcap=False):
     if mode == "fast":
@@ -29,7 +37,7 @@ def _block_n(d, mode, local=False, softcap=False):
 class _Attention(torch.autograd.Function):
     @staticmethod
     def forward(ctx, q, k, v, qs, ks, vs, cq, ck, slopes, config):
-        sq, sk, maxq, maxk, batch, dropout, scale, causal, wl, wr, cap, mode, train = config
+        sq, sk, maxq, maxk, batch, dropout, scale, causal, wl, wr, cap, mode, train, deterministic = config
         shapes = (q.shape, k.shape, v.shape)
         q, k, v = (x.contiguous().view(-1, x.shape[-2], x.shape[-1]) for x in (q, k, v))
         tq, hq, d = q.shape
@@ -62,7 +70,12 @@ class _Attention(torch.autograd.Function):
         # Native heads-first grid uses CUDA grid.y for query tiles.
         # Preserve arbitrary runtime max lengths with the existing generic grid.x fallback.
         native192 = basic and d == 192 and maxq <= 64 * 65535
-        if tq and (native or native256 or native192):
+        extra = FORWARD_CONFIG.get(d)
+        if tq and basic and extra and maxq <= extra[0] * 65535:
+            _forward_extensions[d].forward(
+                q8, k8, v8, qs, ks, vs, cq, ck, out, t.get('out32', out), lse,
+                t.get('history', lse), batch, maxq, maxk, scale, causal, train, extra[0])
+        elif tq and (native or native256 or native192):
             backend = _native if native else (_native_d192 if native192 else _native_d256)
             backend.forward(q8, k8, v8, qs, ks, vs, cq, ck, out, t.get('out32', out), lse,
                             t.get('history', lse), batch, maxq, maxk, scale, causal, train, 128 if native else 64)
@@ -72,7 +85,8 @@ class _Attention(torch.autograd.Function):
             ctx.keys = tuple(t)
             ctx.save_for_backward(*(t[key] for key in ctx.keys))
             ctx.integers, ctx.floats, ctx.shapes = integers, floats, shapes
-            ctx.native_dkv = basic and causal and d == 128 and hq >= 8 and maxq >= 4096 and maxk >= 2048 and tq > 0 and tk > 0
+            ctx.fused = _fused.select(d, maxq, maxk) if basic and not deterministic else None
+            ctx.native_dkv = ctx.fused is None and basic and causal and d == 128 and hq >= 8 and maxq >= 4096 and maxk >= 2048 and tq > 0 and tk > 0
         ctx.mark_non_differentiable(lse)
         return out.view(shapes[0]), lse
 
@@ -88,7 +102,10 @@ class _Attention(torch.autograd.Function):
                  delta=torch.empty((tq, hq), device=q.device, dtype=torch.float32))
         integers, floats = ctx.integers, ctx.floats
         with torch.cuda.device(q.device):
-            if ctx.native_dkv and t['dout'].data_ptr() % 16 == 0:
+            if ctx.fused is not None:
+                _fused.backward(ctx.fused, t, integers, floats)
+                _cuda.run('reduce', t, integers, floats)
+            elif ctx.native_dkv and t['dout'].data_ptr() % 16 == 0:
                 t['metadata'] = torch.empty((hq, tq, 2), device=q.device, dtype=torch.float32)
                 _cuda.run('delta', t, integers, floats)
                 _cuda.run('dq', t, integers, floats)
@@ -224,6 +241,7 @@ def _call(
         float(softcap),
         qdq_mode,
         train,
+        bool(deterministic or torch.are_deterministic_algorithms_enabled()),
     )
     with torch.cuda.device(q.device):
         out, lse2 = _Attention.apply(
@@ -259,7 +277,9 @@ def flash_attn_func_fp8_qdq(
 
     Scales are positive scalar CUDA FP32 dequantization factors (amax / 448).
     This release fixes the recommended ``fa3`` logical K tile sizes.
-    Backward uses fixed-order reductions. Stabilizing running maxima
+    Default backward may use FP32 atomic accumulation. deterministic=True
+    selects the fixed-order fallback (with different performance/rounding).
+    Stabilizing running maxima
     are stop-gradient. Scales do not receive gradients. Returned attention-prob
     storage is empty; requesting auxiliary outputs returns (out, FP32 LSE, empty).
     No claim of bitwise Hopper equivalence is made.

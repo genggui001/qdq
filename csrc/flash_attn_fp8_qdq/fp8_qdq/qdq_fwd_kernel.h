@@ -370,9 +370,16 @@ __forceinline__ __device__ void compute_qdq_attn_1rowblock(const Params &params,
         #pragma unroll
         for (int i = 0; i < size(acc_s); ++i) {
             float p = acc_s(i);
+#if BIAS267
+            unsigned b=__float_as_uint(p);
+            unsigned biased=(b&0x7f800000u)+0x0a000000u;
+            float magic=__uint_as_float(biased<0x46800000u?0x46800000u:biased);
+            acc_s(i)=__fsub_rn(__fadd_rn(p,magic),magic);
+#else
             unsigned bits = __float_as_uint(p);
             bits = (bits + 0x7ffffu + ((bits >> 20) & 1u)) & 0xfff00000u;
             acc_s(i) = p < 0.015625f ? nearbyintf(p * 512.0f) * 0.001953125f : __uint_as_float(bits);
+#endif
         }
         Tensor rP = FLASH_NAMESPACE::convert_type<Element>(acc_s);
         int block_row_idx = m_block * (kBlockM / 16) + tidx / 32;
@@ -454,9 +461,16 @@ __forceinline__ __device__ void compute_qdq_attn_1rowblock(const Params &params,
         #pragma unroll
         for (int i = 0; i < size(acc_s); ++i) {
             float p = acc_s(i);
+#if BIAS267
+            unsigned b=__float_as_uint(p);
+            unsigned biased=(b&0x7f800000u)+0x0a000000u;
+            float magic=__uint_as_float(biased<0x46800000u?0x46800000u:biased);
+            acc_s(i)=__fsub_rn(__fadd_rn(p,magic),magic);
+#else
             unsigned bits = __float_as_uint(p);
             bits = (bits + 0x7ffffu + ((bits >> 20) & 1u)) & 0xfff00000u;
             acc_s(i) = p < 0.015625f ? nearbyintf(p * 512.0f) * 0.001953125f : __uint_as_float(bits);
+#endif
         }
         Tensor rP = FLASH_NAMESPACE::convert_type<Element>(acc_s);
         int block_row_idx = m_block * (kBlockM / 16) + tidx / 32;

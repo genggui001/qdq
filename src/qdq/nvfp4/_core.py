@@ -266,6 +266,36 @@ _compiled_nvfp4_dynamic_qdq_core = torch.compile(
 )
 
 
+def _nvfp4_dynamic_qdq_with_params_core(
+    x: torch.Tensor,
+    group_size: int,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Keep amax, scale selection and QDQ in the same graph as the default.
+
+    Computing global_scale eagerly and then invoking the fixed-scale kernel
+    is not numerically interchangeable with the fused dynamic graph: FP32
+    rounding at an E2M1 boundary can change Q, even for BF16 weights.
+    """
+    amax = x.abs().amax().float()
+    input_global_scale = _GLOBAL_SCALE_NUMERATOR / amax.clamp_min(
+        torch.finfo(torch.float32).tiny
+    )
+    input_global_scale = torch.where(
+        amax > 0,
+        input_global_scale,
+        torch.ones_like(input_global_scale),
+    )
+    output, q, block_scale = _nvfp4_qdq_with_params_core(
+        x, input_global_scale, group_size
+    )
+    return output, q, block_scale, input_global_scale.reshape(1)
+
+
+_compiled_nvfp4_dynamic_qdq_with_params_core = torch.compile(
+    _nvfp4_dynamic_qdq_with_params_core
+)
+
+
 def _nvfp4_per_expert_dynamic_qdq_core(
     x: torch.Tensor,
     tokens_per_expert: torch.Tensor,
@@ -502,13 +532,15 @@ def _run_dynamic_nvfp4_qdq_with_params(
         )
     ):
         return compiled_triton_dynamic_qdq_with_params(x)
-    global_scale = calculate_input_global_scale(x).reshape(())
-    output, q, block_scale = _run_nvfp4_qdq_with_params(
-        x,
-        global_scale,
-        group_size,
+    # Mirror _run_fast_dynamic_nvfp4_qdq_core: below its Triton threshold
+    # (or for unsupported dtype/layout), use a fused dynamic graph as well.
+    # return_qparams changes which tensors are retained, not the algorithm.
+    core = (
+        _compiled_nvfp4_dynamic_qdq_with_params_core
+        if x.is_cuda
+        else _nvfp4_dynamic_qdq_with_params_core
     )
-    return output, q, block_scale, global_scale.reshape(1)
+    return core(x, group_size)
 
 
 def _run_per_expert_dynamic_nvfp4_qdq_with_params(

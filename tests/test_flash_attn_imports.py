@@ -57,7 +57,7 @@ def test_missing_extension_reports_installation_hint(monkeypatch, tmp_path):
     monkeypatch.setattr(_runtime, "ROOT", tmp_path)
     (tmp_path / "build_manifest.json").write_text(json.dumps(dict(
         build_python=[3, 12], build_torch="2.9.1+cu128", build_triton="3.5.1",
-        cxx11_abi=torch._C._GLIBCXX_USE_CXX11_ABI)))
+        cxx11_abi=torch._C._GLIBCXX_USE_CXX11_ABI, sm=[80, 90])))
     def missing(name):
         raise ImportError("missing native extension")
     monkeypatch.setattr(_runtime.importlib, "import_module", missing)
@@ -68,7 +68,7 @@ def test_missing_extension_reports_installation_hint(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("field,wrong", [
     ("build_python", [3, 9]), ("build_torch", "another-torch-wheel"),
-    ("cxx11_abi", None),
+    ("cxx11_abi", None), ("sm", 80), ("sm", [90]),
 ])
 def test_wrong_wheel_rejected_before_native_load(monkeypatch, tmp_path, field, wrong):
     from qdq.flash_attn import _runtime
@@ -80,7 +80,7 @@ def test_wrong_wheel_rejected_before_native_load(monkeypatch, tmp_path, field, w
     monkeypatch.setattr(_runtime, "ROOT", tmp_path)
     monkeypatch.delenv("FLASH_ATTN_FP8_QDQ_BACKEND", raising=False)
     build = dict(build_python=[3, 12], build_torch="2.9.1+cu128", build_triton="3.5.1",
-                 cxx11_abi=torch._C._GLIBCXX_USE_CXX11_ABI)
+                 cxx11_abi=torch._C._GLIBCXX_USE_CXX11_ABI, sm=[80, 90])
     build[field] = wrong
     (tmp_path / "build_manifest.json").write_text(json.dumps(build))
     def unexpected_load(name):
@@ -95,3 +95,24 @@ def test_cpu_input_rejected_before_backend_load():
     s = torch.ones((), dtype=torch.float32)
     with pytest.raises(ValueError, match="CUDA BF16"):
         flash_attn.flash_attn_func_fp8_qdq(x, x, x, query_scale=s, key_scale=s, value_scale=s)
+
+
+@pytest.mark.parametrize("capability", [(8, 0), (9, 0), (8, 9), (9, 1)])
+def test_device_check_and_diagnostics_agree(monkeypatch, capability):
+    from qdq.flash_attn import _core, _runtime
+
+    # Exercise both device checks without loading native code or initializing CUDA.
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device: capability)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda device: "test device")
+    monkeypatch.setattr(_runtime, "check_environment", lambda: {"build_mode": "source"})
+    monkeypatch.setattr(_runtime, "NATIVE", ())
+    device = torch.device("cuda:0")
+    if capability in ((8, 0), (9, 0)):
+        _core._check_device.__wrapped__(device)
+        assert _runtime.runtime_info(check_cuda=True)["gpu"]["capability"] == list(capability)
+    else:
+        with pytest.raises(RuntimeError, match="SM80 or SM90"):
+            _core._check_device.__wrapped__(device)
+        with pytest.raises(RuntimeError, match="SM80 or SM90"):
+            _runtime.runtime_info(check_cuda=True)

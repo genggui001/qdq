@@ -1,5 +1,5 @@
 #include <torch/extension.h>
-#include <ATen/cuda/CUDAContext.h>
+#include "../qdq_device.h"
 #include <c10/cuda/CUDAGuard.h>
 #include <c10/cuda/CUDAException.h>
 #include <map>
@@ -19,8 +19,7 @@ void run(const std::string& operation,const Tensors& t,const std::vector<int64_t
     const auto& q=t.at("q");const auto& k=t.at("k");const auto& v=t.at("v");
     TORCH_CHECK(q.is_cuda(),"CUDA attention requires CUDA Q");
     c10::cuda::CUDAGuard guard(q.device());
-    const auto* props=at::cuda::getDeviceProperties(q.get_device());
-    TORCH_CHECK(props->major==8&&props->minor==0,"CUDA attention requires SM80");
+    const auto* props = qdq::checked_device_properties(q.get_device());
     for(const auto& item:t) {
         const auto& x=item.second;
         TORCH_CHECK(x.is_cuda()&&x.device()==q.device()&&x.is_contiguous(),item.first," must be contiguous on the Q device");

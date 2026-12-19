@@ -1,6 +1,7 @@
 """Installation, independent STE, layout and CUDA Graph release checks."""
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -13,7 +14,7 @@ from qdq.flash_attn._runtime import runtime_info
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("QDQ_TEST_FLASH_ATTN") != "1",
-    reason="opt-in A100 backend tests: set QDQ_TEST_FLASH_ATTN=1",
+    reason="opt-in SM80/SM90 backend tests: set QDQ_TEST_FLASH_ATTN=1",
 )
 
 
@@ -30,7 +31,16 @@ def test_import_without_gpu_or_flash_attn():
 
 
 def test_installed_manifest():
-    assert runtime_info(verify_hashes=True, check_cuda=True)["hashes_verified"]
+    info = runtime_info(verify_hashes=True, check_cuda=True)
+    assert info["hashes_verified"]
+    assert info["build"]["sm"] == [80, 90]
+    assert info["gpu"]["capability"] == list(torch.cuda.get_device_capability())
+    # Build hosts can inspect both architectures even when only one GPU is visible.
+    cuobjdump = shutil.which("cuobjdump")
+    if cuobjdump:
+        for path in info["native_modules"].values():
+            elfs = subprocess.check_output([cuobjdump, "--list-elf", path], text=True)
+            assert ".sm_80.cubin" in elfs and ".sm_90.cubin" in elfs, (path, elfs)
 
 
 def test_reject_experimental_mode():

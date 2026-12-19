@@ -8,7 +8,7 @@ import torch
 import qdq.flash_attn as fa
 from experiments.attention_ste_reference import oracle
 
-pytestmark = pytest.mark.skipif(os.environ.get('QDQ_TEST_FLASH_ATTN') != '1', reason='opt-in A100 tests')
+pytestmark = pytest.mark.skipif(os.environ.get('QDQ_TEST_FLASH_ATTN') != '1', reason='opt-in SM80/SM90 tests')
 DIMS = [32, 64, 96, 128, 160, 192, 224, 256]
 
 

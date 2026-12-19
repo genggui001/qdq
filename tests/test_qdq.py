@@ -1483,9 +1483,8 @@ def test_fixed_dynamic_markdown_comparison_format():
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is unavailable")
-def test_a100_bf16_qdq_eager_compiled_and_ste():
+def test_cuda_bf16_qdq_eager_compiled_and_ste():
     device = torch.device("cuda")
-    assert torch.cuda.get_device_capability(device) == (8, 0)
 
     torch.manual_seed(1234)
     activation = torch.randn(32, 128, device=device, dtype=torch.bfloat16)
@@ -1516,16 +1515,17 @@ def test_a100_bf16_qdq_eager_compiled_and_ste():
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is unavailable")
-def test_a100_bf16_nvfp4_linear_forward_backward_comparison():
+def test_cuda_bf16_nvfp4_linear_forward_backward_comparison():
+    capability = torch.cuda.get_device_capability()
     result = compare_linear(
         tokens=32,
         in_features=128,
         out_features=64,
         seed=1234,
         device="cuda",
-        require_a100=True,
+        require_a100=capability == (8, 0),
     )
-    assert result["configuration"]["compute_capability"] == [8, 0]
+    assert result["configuration"]["compute_capability"] == list(capability)
     assert result["configuration"]["loss"] == "cross_entropy"
     assert all(math.isfinite(value) for value in result["loss"].values())
     for metrics in result["metrics"].values():

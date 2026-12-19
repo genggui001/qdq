@@ -1,5 +1,5 @@
 #include <torch/extension.h>
-#include <ATen/cuda/CUDAContext.h>
+#include "../qdq_device.h"
 #include <c10/cuda/CUDAGuard.h>
 #include <c10/cuda/CUDAException.h>
 #include <climits>
@@ -40,8 +40,7 @@ void backward_dkv(const at::Tensor& q, const at::Tensor& k, const at::Tensor& v,
                   int64_t batch, int64_t maxq, int64_t maxk, double scale, bool head_first) {
     TORCH_CHECK(q.is_cuda(), "Q must be CUDA");
     c10::cuda::CUDAGuard guard(q.device());
-    auto* properties = at::cuda::getDeviceProperties(q.get_device());
-    TORCH_CHECK(properties->major == 8 && properties->minor == 0, "dKV requires SM80");
+    qdq::checked_device_properties(q.get_device());
     for (const auto* t : {&q, &k, &v, &dout}) {
         check(*t, q, at::kBFloat16, "Q/K/V/dout");
         TORCH_CHECK(t->dim() == 3 && t->size(2) == 128, "dKV requires rank3 D128 inputs");

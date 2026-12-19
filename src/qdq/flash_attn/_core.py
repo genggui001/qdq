@@ -4,6 +4,8 @@ from __future__ import annotations
 from functools import lru_cache
 import torch
 
+from ._compat import check_capability
+
 
 @lru_cache(maxsize=1)
 def _load_backend():
@@ -16,9 +18,8 @@ def _load_backend():
 @lru_cache(maxsize=None)
 def _check_device(device: torch.device) -> None:
     if device.type != "cuda":
-        raise ValueError("FP8 QDQ attention requires CUDA BF16 inputs on an A100 (SM80)")
-    if torch.cuda.get_device_capability(device) != (8, 0):
-        raise RuntimeError("qdq.flash_attn is qualified for A100 (SM80) only")
+        raise ValueError("FP8 QDQ attention requires CUDA BF16 inputs on SM80 or SM90")
+    check_capability(torch.cuda.get_device_capability(device))
 
 
 def flash_attn_func_fp8_qdq(

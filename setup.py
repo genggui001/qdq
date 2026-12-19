@@ -1,10 +1,10 @@
-"""Optional SM80 build; the default qdq build does not import torch/CUDA."""
+"""Optional SM80/SM90 attention build. Ordinary qdq builds do not import torch."""
+from copy import copy
 import hashlib
 import json
 import os
 from pathlib import Path
 import runpy
-import shutil
 import sys
 
 from setuptools import setup
@@ -21,12 +21,15 @@ if os.environ.get("QDQ_BUILD_FLASH_ATTN") == "1":
     # Python tags alone cannot distinguish the two CPython 3.12 Torch ABIs.
     torch_tag = torch.__version__.split("+")[0].replace(".", "")
     cuda_tag = torch.version.cuda.replace(".", "")
-    options["bdist_wheel"] = {"build_number": f"1torch{torch_tag}cu{cuda_tag}"}
+    targets = compat["SUPPORTED_CAPABILITIES"]
+    arch_tag = "".join(f"sm{major}{minor}" for major, minor in targets)
+    options["bdist_wheel"] = {"build_number": f"2torch{torch_tag}cu{cuda_tag}{arch_tag}"}
     manifest = json.loads((PKG / "release_manifest.json").read_text())
     for relative, expected in manifest["vendored_source_sha256"].items():
         if hashlib.sha256((ROOT / relative).read_bytes()).hexdigest() != expected:
             raise RuntimeError(f"Frozen attention source changed: {relative}")
-    os.environ["TORCH_CUDA_ARCH_LIST"] = "8.0"
+    # Always produce both cubins, even on a single-architecture or CPU-only host.
+    os.environ["TORCH_CUDA_ARCH_LIST"] = ";".join(f"{major}.{minor}" for major, minor in targets)
     os.environ.setdefault("MAX_JOBS", "2")
     target = Path(CUDA_HOME) / "targets/x86_64-linux" if CUDA_HOME else None
     inc = [str(target / "include")] if target and (target / "include").is_dir() else []
@@ -42,7 +45,16 @@ if os.environ.get("QDQ_BUILD_FLASH_ATTN") == "1":
             extra_compile_args={"cxx": ["-O3", "-std=c++17"], "nvcc": flags}))
 
     class AttentionBuild(BuildExtension):
+        def build_extension(self, ext):
+            # Several heads compile the same .cu with different macros. Keep their
+            # object files and Ninja state separate, including for build_ext -j.
+            command = copy(self)
+            command.build_temp = str(Path(self.build_temp) / arch_tag / ext.name)
+            super(AttentionBuild, command).build_extension(ext)
+
         def run(self):
+            # setuptools' timestamp check alone misses changes in GPU targets.
+            self.force = True
             super().run()
             # Editable builds also need the build manifest beside the Python files.
             dest = PKG if self.inplace or getattr(self, "editable_mode", False) else Path(self.build_lib) / "qdq/flash_attn"
@@ -56,7 +68,7 @@ if os.environ.get("QDQ_BUILD_FLASH_ATTN") == "1":
                          build_cuda=torch.version.cuda,
                          cxx11_abi=torch._C._GLIBCXX_USE_CXX11_ABI, native_sha256=native_hashes,
                          nvcc_flags={entry[0]: entry[3] for entry in config["EXTENSIONS"]},
-                         recommended_revision=267, sm=80)
+                         recommended_revision=267, sm=compat["SUPPORTED_SMS"])
             (dest / "build_manifest.json").write_text(json.dumps(build, indent=2) + "\n")
 
     commands["build_ext"] = AttentionBuild

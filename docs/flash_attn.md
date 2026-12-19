@@ -1,8 +1,12 @@
-# A100 FlashAttention FP8 QDQ
+# SM80 / SM90 FlashAttention FP8 QDQ
 
 qdq 1.3.0 集成推荐版 267，量化、前向和完整反向均为提前编译的 CUDA C++。
 完整源码在 `csrc/flash_attn_fp8_qdq/`，FlashAttention/CUTLASS 头文件在 `third_party/`。
 不依赖实验目录、独立 attention 包、运行时编译器或普通 `flash-attn` 包。
+
+开启 `QDQ_BUILD_FLASH_ATTN=1` 后，同一份扩展包含 SM80（A100）与 SM90（H100、H20）
+的机器码。两种架构使用同一套 BF16 Tensor Core + FP8 QDQ 算法，SM90 也执行 QDQ。
+下方推荐版 267 的历史性能、精度与验收数据均来自 A100，不代表 SM90 的实测结果。
 
 ## 当前交付版本
 
@@ -71,7 +75,7 @@ A100 统一发布目录：`/mnt/nas/home/genggui/code/nvfp4/dist/release-1.3.0/`
 
 ## 编译与安装
 
-支持 Linux x86_64、A100 / SM80 和以下三个环境：
+目标平台为 Linux x86_64、SM80 或 SM90。构建环境需要匹配下表中的一行。
 
 | conda 环境 | Python | PyTorch | CUDA Toolkit |
 |---|---|---|---|
@@ -80,23 +84,27 @@ A100 统一发布目录：`/mnt/nas/home/genggui/code/nvfp4/dist/release-1.3.0/`
 | ms-swift-cuda-132 | 3.12 | 2.13.0+cu132 | 13.2 |
 
 每个环境使用自己的 Python、PyTorch、nvcc 从源码编译 20 个 CUDA 扩展。
-wheel 的 build tag 标识 Torch/CUDA，导入前校验 Python、Torch 和 C++ ABI。
+wheel 的 build tag 标识 Torch、CUDA 和 `sm80sm90`。加载扩展前校验 Python、Torch、
+C++ ABI 和构建目标。构建脚本固定同时生成这两种架构的机器码，无需设置
+`TORCH_CUDA_ARCH_LIST`，也不依赖构建机可见的 GPU。
 源码和所需的 FlashAttention/CUTLASS 头文件包含在仓库及源码归档中。
 
-在目标环境中构建：
+在已安装 nvcc、Ninja、setuptools 和 wheel 的目标 Conda 环境中，从仓库根目录安装。
 
 ```bash
-QDQ_BUILD_FLASH_ATTN=1 CUDA_HOME="$CONDA_PREFIX" \
-CC=/usr/bin/gcc CXX=/usr/bin/g++ MAX_JOBS=2 \
-python -m pip wheel . --no-deps --no-build-isolation -w dist
+QDQ_BUILD_FLASH_ATTN=1 CUDA_HOME="$CONDA_PREFIX" MAX_JOBS=4 \
+CC=/usr/bin/gcc CXX=/usr/bin/g++ \
+python -m pip install . --no-deps --no-build-isolation --force-reinstall
 
-# 示例：只能用于相应的 megatron-next-torch-29 环境。
-python -m pip install --no-deps qdq-1.3.0-1torch291cu128-cp312-cp312-linux_x86_64.whl
+# 无需 GPU，检查扩展加载和哈希。build.sm 应为 [80, 90]。
+python -m qdq.flash_attn
+# 在 A100 服务器使用指定的 6 号卡。其他机器按实际可用设备选择。
 CUDA_VISIBLE_DEVICES=6 python -m qdq.flash_attn --check-cuda
 ```
 
-源码安装可将 `pip wheel` 换为 `pip install . --no-deps --no-build-isolation`，
-保留 `QDQ_BUILD_FLASH_ATTN=1`。普通 `pip install .` 仍是可选后端的轻量安装；
+只需构建 wheel 时，保留上面的环境变量，把安装命令换为
+`python -m pip wheel . --no-deps --no-build-isolation -w dist`。
+普通 `pip install .` 仍是可选后端的轻量安装；
 `[flash-attn]` extra 不会自行触发 CUDA 构建。
 三个环境不能共用含 `.so` 的 editable 源码目录。
 
@@ -186,7 +194,7 @@ Q/K 长度不同时使用与 FA2/FA3 一致的右下对齐 causal mask。全 mas
 
 ## 精度与计算语义
 
-输入/输出及最终 dQ/dK/dV 为 BF16。QKV 用 FP32 除以 scale、饱和到 ±448、以 nearest-even 舍入到 E4M3，码值无损存放在 BF16 中进行 A100 Tensor Core GEMM。QK/PV 累加和在线 softmax 状态为 FP32。送入 PV 的在线未归一化权重按 `P*256 -> E4M3` 舍入；分母保持未量化权重的 FP32 求和。后续 rescale、归一化和 value_scale 恢复遵循基线实现。
+输入/输出及最终 dQ/dK/dV 为 BF16。QKV 用 FP32 除以 scale、饱和到 ±448、以 nearest-even 舍入到 E4M3，码值无损存放在 BF16 中进行 Tensor Core GEMM。QK/PV 累加和在线 softmax 状态为 FP32。送入 PV 的在线未归一化权重按 `P*256 -> E4M3` 舍入；分母保持未量化权重的 FP32 求和。后续 rescale、归一化和 value_scale 恢复遵循基线实现。
 
 QKV/P 量化采用 identity STE，running max/rescale 按基线语义 stop-gradient。默认反向在适用形状上采用 FA2 融合骨架，dQ 的 FP32 atomic 累加不保证逐位确定。
 `deterministic=True` 或启用 `torch.use_deterministic_algorithms(True)` 时使用固定顺序回退反向；

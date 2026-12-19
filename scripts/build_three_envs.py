@@ -85,7 +85,7 @@ def main():
                     shutil.copy2(src, dest)
             env = dict(os.environ, PATH=str(prefix / "bin") + ":" + os.environ["PATH"],
                        CUDA_HOME=str(prefix), CC="/usr/bin/gcc", CXX="/usr/bin/g++",
-                       CUDA_VISIBLE_DEVICES="", MAX_JOBS=str(args.max_jobs), TORCH_CUDA_ARCH_LIST="8.0",
+                       CUDA_VISIBLE_DEVICES="", MAX_JOBS=str(args.max_jobs),
                        QDQ_BUILD_FLASH_ATTN="1",
                        TRITON_CACHE_DIR=str(cache / "triton-cache"),
                        TORCHINDUCTOR_CACHE_DIR=str(cache / "inductor-cache"),

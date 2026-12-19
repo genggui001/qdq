@@ -1,7 +1,7 @@
 // Copyright (c) 2026. All rights reserved.
 #pragma once
 #include <torch/extension.h>
-#include <ATen/cuda/CUDAContext.h>
+#include "../qdq_device.h"
 
 inline void check_tensor_qdq264(const torch::Tensor &x, const torch::Tensor &q,
                          at::ScalarType dtype, const char *name) {
@@ -21,8 +21,7 @@ inline void check_qdq264_inputs(const torch::Tensor &q, const torch::Tensor &k,
                 && q.size(2) == HD264 && k.size(2) == HD264
                 && q.size(1) > 0 && k.size(1) > 0 && q.size(1) % k.size(1) == 0,
                 "Expected flattened BF16 QKV with D=HD264 and valid GQA heads");
-    const auto *props = at::cuda::getDeviceProperties(q.get_device());
-    TORCH_CHECK(props->major == 8 && props->minor == 0, "QDQ CUDA kernels require SM80");
+    qdq::checked_device_properties(q.get_device());
     for (const auto &s : {qs, ks, vs}) {
         check_tensor_qdq264(s, q, at::kFloat, "scale");
         TORCH_CHECK(s.numel() == 1, "Expected scalar descales");

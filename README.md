@@ -2,7 +2,7 @@
 
 `qdq` 是一个可扩展的 PyTorch Quantize-Dequantize 模拟库，用于训练、精度
 分析和硬件算子对比。目前包含 scaled FP8 E4M3、OCP MXFP4、NVFP4 1×16 和
-group-wise INT4 QDQ，以及 A100 FlashAttention FP8 QDQ；以后可以在独立子包中加入其他格式，而不需要改变已有实现
+group-wise INT4 QDQ，以及 SM80/SM90 FlashAttention FP8 QDQ。以后可以在独立子包中加入其他格式，而不需要改变已有实现
 和接口。
 
 NVFP4 的推荐导入方式：
@@ -25,7 +25,7 @@ src/
 │   ├── __init__.py
 │   ├── _result.py
 │   ├── py.typed
-│   ├── flash_attn/          # 可选 A100 Attention 后端
+│   ├── flash_attn/          # 可选 SM80/SM90 Attention 后端
 │   │   ├── __init__.py
 │   │   ├── _core.py
 │   │   ├── _cuda.py
@@ -90,6 +90,16 @@ out = flash_attn_func_fp8_qdq(
 算子内部模拟 QKV/P E4M3 量化并支持 STE backward。
 普通安装不构建其 CUDA 后端；完整安装、varlen 示例、支持范围与已知精度限制见
 [Attention 使用说明](docs/flash_attn.md)。原有四个量化算子的安装与接口继续保留。
+
+在已安装匹配版本 PyTorch 和 CUDA Toolkit 的 Conda 环境中，从项目根目录运行以下命令，
+即可为 SM80 和 SM90 同时编译全部 Attention 扩展。CUDA 13.2 对应 Python 3.12 和
+`torch==2.13.0+cu132`。编译时无需 GPU，也无需设置 `TORCH_CUDA_ARCH_LIST`。
+
+```bash
+QDQ_BUILD_FLASH_ATTN=1 CUDA_HOME="$CONDA_PREFIX" MAX_JOBS=4 \
+CC=/usr/bin/gcc CXX=/usr/bin/g++ \
+python -m pip install . --no-build-isolation --no-deps --force-reinstall
+```
 
 针对 `opencompass`、`megatron-next-torch-29`、`ms-swift-cuda-132`，提供固定构建脚本：
 

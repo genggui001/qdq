@@ -8,13 +8,13 @@ import os
 from pathlib import Path
 import sys
 
-from ._compat import check_build, check_runtime
+from ._compat import check_build, check_capability, check_runtime
 
 ROOT = Path(__file__).resolve().parent
 from ._build_config import NATIVE
 
 INSTALL_HINT = (
-    "Install the matching A100 qdq wheel, or build from source with "
+    "Install the matching SM80/SM90 qdq wheel, or build from source with "
     "QDQ_BUILD_FLASH_ATTN=1; "
     "see docs/flash_attn.md. Other qdq quantizers do not need this backend."
 )
@@ -63,7 +63,7 @@ def runtime_info(*, verify_hashes: bool = False, check_cuda: bool = False) -> di
         result["hashes_verified"] = True
     if check_cuda:
         device = torch.cuda.current_device()
-        if torch.cuda.get_device_capability(device) != (8, 0):
-            raise RuntimeError("qdq.flash_attn is qualified for A100 (SM80)")
-        result["gpu"] = dict(device=device, name=torch.cuda.get_device_name(device), capability=[8, 0])
+        capability = torch.cuda.get_device_capability(device)
+        check_capability(capability)
+        result["gpu"] = dict(device=device, name=torch.cuda.get_device_name(device), capability=list(capability))
     return result

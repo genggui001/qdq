@@ -7,7 +7,7 @@ import pytest
 import torch
 import qdq.flash_attn as fa
 
-pytestmark = pytest.mark.skipif(os.environ.get("QDQ_TEST_FLASH_ATTN") != "1", reason="opt-in A100 tests")
+pytestmark = pytest.mark.skipif(os.environ.get("QDQ_TEST_FLASH_ATTN") != "1", reason="opt-in SM80/SM90 tests")
 
 
 def test_unseen_lengths_without_jit(monkeypatch, tmp_path):

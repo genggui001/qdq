@@ -173,6 +173,8 @@ __device__ __forceinline__ void dkv_body(QdqCudaParams p,int qs,int ks,int qn,in
     auto ca=make_tiled_copy_A(NormalCopy{},cons);auto cb=make_tiled_copy_B(TransCopy{},cons);
     auto dk=make_tensor<float>(shape(cc));auto dv=make_tensor<float>(shape(cc));clear(dk);clear(dv);
     float alpha=__fmul_rn(__fmul_rn(*p.qs,*p.ks),p.scale),vs=*p.vs;
+    constexpr bool RawQK = BD == 256 && !Padded && !Extras;
+    const float scale_log2 = RawQK ? qdq_d256::log2_scale(alpha) : 1.f;
     float slope=Extras&&p.slopes?p.slopes[blockIdx.z*p.slope_batch+h]:0.f;
     int nlimit=min(kn,(tile+1)*p.ln);
     stage<Rows,BD,Threads,Padded>(sk,K,nbase,nlimit,p.hk,kh,p.d);stage<Rows,BD,Threads,Padded>(sv,V,nbase,nlimit,p.hk,kh,p.d);wait_copy();
@@ -207,7 +209,7 @@ __device__ __forceinline__ void dkv_body(QdqCudaParams p,int qs,int ks,int qn,in
             if(m<qn) {lse=p.lse[(int64_t)h*p.tq+qs+m];delta=p.delta[(int64_t)(qs+m)*p.hq+h];}
             if(lse==-CUDART_INF_F)lse=CUDART_INF_F;
             if(m<qn&&tile*p.ln<kn&&(!p.causal||tile*p.ln<=m+kn-qn))maximum=p.history[((int64_t)tile*p.hq+h)*p.tq+qs+m];
-            fields[threadIdx.x]=make_float4(lse,delta,maximum==-CUDART_INF_F?0.f:maximum,ex2(__fsub_rn(__fsub_rn(maximum,lse),8.f)));
+            fields[threadIdx.x]=make_float4(lse,delta,maximum==-CUDART_INF_F?0.f:maximum,ex2(__fsub_rn(__fsub_rn(__fmul_rn(maximum,scale_log2),lse),8.f)));
         }
         wait_copy();
         auto raw=make_tensor<float>(shape(pc));clear(raw);stream_ss(prod,pa,pb,sK,sQ,raw);
@@ -217,14 +219,16 @@ __device__ __forceinline__ void dkv_body(QdqCudaParams p,int qs,int ks,int qn,in
             const bool interior=nbase<=nlimit-Rows && start<=qn-BM &&
                 (!p.causal || int64_t(nbase)+Rows-1<=int64_t(start)+kn-qn);
             if(interior) {
-                #pragma unroll
-                for(int i=0;i<size(raw);++i)
-                    raw(i)=__fmul_rn(__fmul_rn(raw(i),alpha),1.4426950408889634f);
+                if constexpr (!RawQK) {
+                    #pragma unroll
+                    for(int i=0;i<size(raw);++i)
+                        raw(i)=__fmul_rn(__fmul_rn(raw(i),alpha),1.4426950408889634f);
+                }
             } else {
                 #pragma unroll
                 for(int i=0;i<size(raw);++i) {
                     int r=get<0>(pc(i)),c=get<1>(pc(i));float deriv;
-                    raw(i)=nbase+r<nlimit?score<false>(raw(i),alpha,start+c,nbase+r,qn,kn,0.f,p,deriv):-CUDART_INF_F;
+                    raw(i)=nbase+r<nlimit?score<false,RawQK>(raw(i),alpha,start+c,nbase+r,qn,kn,0.f,p,deriv):-CUDART_INF_F;
                 }
             }
         } else {
@@ -249,7 +253,7 @@ __device__ __forceinline__ void dkv_body(QdqCudaParams p,int qs,int ks,int qn,in
                 if(p.dropout>0)grad=keep(p,h,qs+m,n)?__fdividef(grad,1.f-p.dropout):0.f;
                 diff=__fsub_rn(grad,f.y);
             } else diff=__fmaf_rn(dp(i),vs,-f.y);
-            ds(i)=BF(__fmul_rn(__fmul_rn(ex2(__fsub_rn(sc,f.x)),diff),deriv));
+            ds(i)=BF(__fmul_rn(__fmul_rn(ex2(__fsub_rn(__fmul_rn(sc,scale_log2),f.x)),diff),deriv));
             raw(i)=sc;
         }
         store_pairs<Mat<Rows,BM>>(sp,ds,pc);
@@ -261,7 +265,9 @@ __device__ __forceinline__ void dkv_body(QdqCudaParams p,int qs,int ks,int qn,in
         #pragma unroll
         for(int i=0;i<size(raw);++i) {
             int r=get<0>(pc(i)),c=get<1>(pc(i));float4 f=fields[c];
-            float pq=__fmul_rn(quant_p(ex2(__fadd_rn(__fsub_rn(raw(i),f.z),8.f))),f.w);
+            float prob=RawQK ? qdq_d256::weight(raw(i),f.z,scale_log2)
+                             : ex2(__fadd_rn(__fsub_rn(raw(i),f.z),8.f));
+            float pq=__fmul_rn(quant_p(prob),f.w);
             if constexpr(Extras)if(p.dropout>0)pq=keep(p,h,qs+start+c,nbase+r)?__fdividef(pq,1.f-p.dropout):0.f;
             probs(i)=BF(pq);
         }

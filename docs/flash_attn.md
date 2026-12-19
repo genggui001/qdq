@@ -20,6 +20,11 @@ dense/varlen、1K/4K/8K/16K/32K/64K，以及 MHA/MQA、混合 pack、非因果�
   D128 短序列、非标准 D、dropout、window、softcap、ALiBi 使用既有回退路径。
 - D128 前向先做 FP32 score-minus-max；2K <= min(MAXQ, MAXK) < 16K 使用四 warp 反向，
   保留已经验收的近常量 K 和大幅值输入精度修复。
+- D256 普通 attention 在短序列和原生前向中都先用 FP32 计算 QK 与当前行最大值之差，
+  再乘缩放因子，计算 exp2 后乘 256，避免先缩放两个接近的分数导致 P 跨过 E4M3 舍入边界。
+  history 保存未缩放的 QK 最大值，LSE 保持原有单位。融合反向和确定性反向均按相同顺序重建 P。
+  SM90 的 D256 融合反向用 CUTLASS 将两个 FP32 权重直接舍入到 E4M3，再无损展开并乘 FP32 行系数。
+  SM80 保留软件舍入。两种架构的矩阵运算仍采用 BF16 输入和 FP32 累加。
 - 长度、最大长度上界、batch 和 pack 均为运行时参数，不触发 Attention JIT。
 
 A100/BF16/varlen/B1/H16:4/causal/K=Q+17，F 包含 QKV QDQ、B 包含 STE，

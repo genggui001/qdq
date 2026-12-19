@@ -1,5 +1,6 @@
 #pragma once
 #include "params.h"
+#include "../qdq_d256.cuh"
 #include <cute/tensor.hpp>
 #include <cutlass/bfloat16.h>
 #include <math_constants.h>
@@ -35,7 +36,7 @@ __device__ __forceinline__ bool lengths(const QdqCudaParams& p,int b,int& qs,int
     qn=qe-qs;kn=ke-ks;
     return qs>=0&&ks>=0&&qe>=qs&&ke>=ks&&qe<=p.tq&&ke<=p.tk&&qn<=p.maxq&&kn<=p.maxk;
 }
-template<bool Extras>
+template<bool Extras, bool RawQK=false>
 __device__ __forceinline__ float score(float x,float alpha,int m,int n,int qn,int kn,
                                      float slope,const QdqCudaParams& p,float& deriv) {
     float raw=__fmul_rn(x,alpha); deriv=1.f;
@@ -48,6 +49,8 @@ __device__ __forceinline__ float score(float x,float alpha,int m,int n,int qn,in
     }
     bool ok=m<qn&&n<kn&&(!p.causal||n<=m+kn-qn);
     if constexpr(Extras) ok=ok&&(p.wl<0||n>=m+kn-qn-p.wl)&&(p.wr<0||n<=m+kn-qn+p.wr);
+    static_assert(!RawQK || !Extras);
+    if constexpr (RawQK) return ok ? x : -CUDART_INF_F;
     return ok?__fmul_rn(raw,1.4426950408889634f):-CUDART_INF_F;
 }
 // Preserve Triton's Philox4x32-10 counter mapping, including uint32 wraparound.

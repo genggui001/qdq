@@ -5,6 +5,7 @@
 #pragma once
 
 #include "namespace_config.h"
+#include "../qdq_d256.cuh"
 #include <cute/tensor.hpp>
 
 #include <cutlass/cutlass.h>
@@ -536,6 +537,7 @@ inline __device__ void compute_dq_dk_dv_1colblock(const Params &params, const in
 
         // Same FA2 score fragment and row ownership. Only replace the scalar
         // score/weight preparation; preserve the original sP consumer layout.
+        const float scale_log2=qdq_d256::log2_scale(params.scale_softmax);
         Tensor packed_qdq = make_tensor<Element>(acc_s.layout());
         Tensor packed_rows = make_tensor(packed_qdq.data(), scores.layout());
         #pragma unroll
@@ -558,21 +560,42 @@ inline __device__ void compute_dq_dk_dv_1colblock(const Params &params, const in
                 // This observable operand keeps the load in generated code.
                 if constexpr (FA259_STAGE == 3) asm volatile("" :: "f"(hist) : "memory");
                 if constexpr (FA259_STAGE >= 4) {
-                    factor=ex259(__fsub_rn(__fsub_rn(hist,row_lse),8.f));
+                    factor=ex259(__fsub_rn(__fsub_rn(__fmul_rn(hist,scale_log2),row_lse),8.f));
                     if(hist==-INFINITY)hist=0.f;
                 }
             }
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900 && FA259_STAGE >= 4
+            // Hopper rounds two FP32 weights directly to E4M3. CUTLASS expands
+            // both exactly through half2 before applying the FP32 row factor.
+            static_assert(decltype(size<1>(scores))::value % 2 == 0);
+            using Encode = cutlass::NumericArrayConverter<cutlass::float_e4m3_t, float, 2>;
+            using Decode = cutlass::NumericArrayConverter<float, cutlass::float_e4m3_t, 2>;
+            #pragma unroll
+            for (int ni = 0; ni < size<1>(scores); ni += 2) {
+                cutlass::Array<float, 2> weights;
+                #pragma unroll
+                for (int j = 0; j < 2; ++j) {
+                    const float dot = scores(mi,ni+j);
+                    weights[j] = qdq_d256::weight(dot,hist,scale_log2);
+                    scores(mi,ni+j) = ex259(__fsub_rn(__fmul_rn(dot,scale_log2),row_lse));
+                }
+                const auto rounded = Decode::convert(Encode::convert(weights));
+                #pragma unroll
+                for (int j = 0; j < 2; ++j)
+                    packed_rows(mi,ni+j) = Element(__fmul_rn(rounded[j],factor));
+            }
+#else
             #pragma unroll
             for (int ni = 0; ni < size<1>(scores); ++ni) {
-                float raw=__fmul_rn(__fmul_rn(scores(mi,ni),params.scale_softmax),float(M_LOG2E));
-                // Keep masked -inf when the finite scale product underflows.
-                if(scores(mi,ni)==-INFINITY)raw=-INFINITY;
+                const float dot=scores(mi,ni);
+                const float raw=__fmul_rn(dot,scale_log2);
                 if constexpr (FA259_STAGE >= 4) {
-                    float u=ex259(__fadd_rn(__fsub_rn(raw,hist),8.f));
+                    float u=qdq_d256::weight(dot,hist,scale_log2);
                     packed_rows(mi,ni)=Element(__fmul_rn(quant259(u),factor));
                 }
                 scores(mi,ni)=ex259(__fsub_rn(raw,row_lse));
             }
+#endif
         }
 
         if constexpr (Is_dropout) {

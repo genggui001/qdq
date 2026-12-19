@@ -14,7 +14,7 @@ template<int BM, int NW, bool CAUSAL>
 __global__ void qdq256_forward_kernel(const Qdq256Params input) {
     Qdq256Params params = input;
     params.scale_softmax = __fmul_rn(__fmul_rn(*params.q_scale, *params.k_scale), params.scale_softmax);
-    params.scale_softmax_log2 = params.scale_softmax * float(M_LOG2E);
+    params.scale_softmax_log2 = qdq_d256::log2_scale(params.scale_softmax);
     using Traits = Flash_fwd_kernel_traits<256, BM, 128, NW, false, false, cutlass::bfloat16_t>;
     // Group heads for K/V cache reuse and issue the longest causal rows first.
     const int bidb = blockIdx.z;

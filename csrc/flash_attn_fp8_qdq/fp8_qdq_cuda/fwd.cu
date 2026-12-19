@@ -24,6 +24,8 @@ __global__ __launch_bounds__(128) void fwd_kernel(QdqCudaParams p) {
     if(threadIdx.x<BM)state[threadIdx.x]=make_float4(-CUDART_INF_F,0.f,0.f,0.f);
     stage<BM,BD,128,Padded>(sq,Q,mbase,qn,p.hq,h,p.d);wait_copy();
     float alpha=__fmul_rn(__fmul_rn(*p.qs,*p.ks),p.scale),vs=*p.vs;
+    constexpr bool RawQK = BD == 256 && !Padded && !Extras;
+    const float scale_log2 = RawQK ? qdq_d256::log2_scale(alpha) : 1.f;
     float slope=Extras&&p.slopes?p.slopes[b*p.slope_batch+h]:0.f;
     int end=p.causal?min(kn,max(0,mbase+BM+kn-qn)):kn;
     for(int tile=(end+p.ln-1)/p.ln-1;tile>=0;--tile) {
@@ -35,7 +37,7 @@ __global__ __launch_bounds__(128) void fwd_kernel(QdqCudaParams p) {
             #pragma unroll
             for(int i=0;i<size(acc);++i) {
                 int r=get<0>(pc(i)),c=get<1>(pc(i));float derivative;
-                float sc=score<Extras>(acc(i),alpha,mbase+r,nbase+c,qn,kn,slope,p,derivative);
+                float sc=score<Extras,RawQK>(acc(i),alpha,mbase+r,nbase+c,qn,kn,slope,p,derivative);
                 scores[r*SN+sub*64+c]=sub*64+c<p.ln?sc:-CUDART_INF_F;
             }
             __syncthreads();
@@ -48,11 +50,12 @@ __global__ __launch_bounds__(128) void fwd_kernel(QdqCudaParams p) {
             #pragma unroll
             for(int step=16;step>0;step/=2)mx=fmaxf(mx,__shfl_xor_sync(0xffffffff,mx,step));
             float4 old=state[row];mx=fmaxf(old.x,mx);float safe=mx==-CUDART_INF_F?0.f:mx;
-            float factor=ex2(__fsub_rn(old.x,safe));
+            float factor=ex2(__fmul_rn(__fsub_rn(old.x,safe),scale_log2));
             #pragma unroll
             for(int j=0;j<8;++j) {
                 int c=lane+j*32;float sc=c<p.ln?scores[row*SN+c]:-CUDART_INF_F;
-                probs[j]=ex2(__fadd_rn(__fsub_rn(sc,safe),8.f));
+                if constexpr (RawQK) probs[j]=qdq_d256::weight(sc,safe,scale_log2);
+                else probs[j]=ex2(__fadd_rn(__fsub_rn(sc,safe),8.f));
                 if(c<p.ln)scores[row*SN+c]=(Extras&&!keep(p,h,qs+mbase+row,tile*p.ln+c))?0.f:quant_p(probs[j]);
             }
             float sum=__fmul_rn(old.y,factor);
@@ -108,6 +111,7 @@ __global__ __launch_bounds__(128) void fwd_kernel(QdqCudaParams p) {
     }
     if(threadIdx.x<BM&&mbase+threadIdx.x<qn) {
         float4 f=state[threadIdx.x];
+        if constexpr (RawQK) f.x=__fmul_rn(f.x,scale_log2);
         p.lse[(int64_t)h*p.tq+qs+mbase+threadIdx.x]=f.y>0?__fsub_rn(__fadd_rn(f.x,lg2(f.y)),8.f):-CUDART_INF_F;
     }
 }

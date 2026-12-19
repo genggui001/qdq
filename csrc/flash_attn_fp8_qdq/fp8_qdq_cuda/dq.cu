@@ -91,6 +91,8 @@ __global__ __launch_bounds__(128) void dq_kernel(QdqCudaParams p) {
     auto ca=make_tiled_copy_A(NormalCopy{},cons);auto cb=make_tiled_copy_B(TransCopy{},cons);
     auto dq=make_tensor<float>(shape(cc));clear(dq);
     float alpha=__fmul_rn(__fmul_rn(*p.qs,*p.ks),p.scale),vs=*p.vs;
+    constexpr bool RawQK = BD == 256 && !Padded && !Extras;
+    const float scale_log2 = RawQK ? qdq_d256::log2_scale(alpha) : 1.f;
     float slope=Extras&&p.slopes?p.slopes[b*p.slope_batch+h]:0.f;
     if(threadIdx.x<BM) {
         int m=mbase+threadIdx.x;float lse=m<qn?p.lse[(int64_t)h*p.tq+qs+m]:CUDART_INF_F;
@@ -124,14 +126,16 @@ __global__ __launch_bounds__(128) void dq_kernel(QdqCudaParams p) {
             if(mbase+BM<=qn&&nbase+BN<=kn&&(!p.causal||nbase+BN-1<=mbase+kn-qn)) {
                 #pragma unroll
                 for(int i=0;i<size(scores);++i) {
-                    float sc=__fmul_rn(__fmul_rn(scores(i),alpha),1.4426950408889634f);
+                    float sc=RawQK ? __fmul_rn(scores(i),scale_log2)
+                                   : __fmul_rn(__fmul_rn(scores(i),alpha),1.4426950408889634f);
                     scores(i)=ex2(__fsub_rn(sc,fields[int(get<0>(pc(i)))].x));
                 }
             } else {
                 #pragma unroll
                 for(int i=0;i<size(scores);++i) {
                     int r=get<0>(pc(i)),c=get<1>(pc(i));float deriv;
-                    float sc=score<false>(scores(i),alpha,mbase+r,nbase+c,qn,kn,0.f,p,deriv);
+                    float sc=score<false,RawQK>(scores(i),alpha,mbase+r,nbase+c,qn,kn,0.f,p,deriv);
+                    if constexpr (RawQK) sc=__fmul_rn(sc,scale_log2);
                     scores(i)=ex2(__fsub_rn(sc,fields[r].x));
                 }
             }

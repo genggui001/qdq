@@ -75,6 +75,11 @@ class NVFP4QParamsParityTests(unittest.TestCase):
         generator = torch.Generator(device="cuda").manual_seed(2)
         x = torch.randn(1024, 2048, device="cuda", generator=generator) * .02
         x = (x * 1e4).bfloat16() * (2.**-14)
+        # CUDA RNG launch geometry varies with the GPU. Check its unchanged
+        # sample, then pin the original FC1 amax and E2M1 rounding boundaries.
+        self.check_parity(x)
+        x.clamp_(-.0595703125, .0595703125)
+        x[:1, :32] = boundary_input((1, 32), x.dtype, x.device)
         self.assertEqual(x.abs().max().item(), .0595703125)
         self.check_parity(x)
 
